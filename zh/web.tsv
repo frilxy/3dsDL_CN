@@ -1,0 +1,50 @@
+# 网页端（source/core/remote_page.cpp）的界面文案。按最长优先、整词匹配替换。
+Send Links	发送链接
+Transfers	传输
+Stop All	全部停止
+Clear Finished	清除已完成
+No transfers	暂无传输
+Offer to install CIAs on the 3DS once they arrive	CIA 到达后提示安装到 3DS
+Upload files (U)	上传文件（U）
+Upload Folder	上传文件夹
+Upload Files	上传文件
+Search this folder	搜索此文件夹
+Enclosing Folder	上级文件夹
+Install on 3DS	安装到 3DS
+Copy Path	复制路径
+Copy To...	复制到……
+Move Here	移动到此处
+Move To...	移动到……
+Paste Here	粘贴到此处
+Select all	全选
+Connecting...	连接中……
+New Folder	新建文件夹
+SD Card	SD 卡
+SD card	SD 卡
+Favourites	收藏夹
+Website	官方网站
+GitHub	GitHub
+Kind	类型
+Name	名称
+Size	大小
+Changed	修改时间
+Places	位置
+Links	链接
+View	视图
+Icons	图标
+List	列表
+Forward	前进
+Back	后退
+Send	发送
+Sent	已发送
+Open	打开
+Edit	编辑
+Rename	重命名
+Delete	删除
+Download	下载
+Install	安装
+Star	收藏
+Unstar	取消收藏
+Files	文件
+Folder	文件夹
+Home	主目录

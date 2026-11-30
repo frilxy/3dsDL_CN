@@ -21,6 +21,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CATALOG = ROOT / "zh" / "zh.tsv"
 STRINGS = ROOT / "zh" / "strings.tsv"
+WEB = ROOT / "zh" / "web.tsv"
 # 字符串级替换只作用在这些调用/字段所在行，避免误改日志字段、协议常量等。
 # 字符串级替换跳过这些行：日志字段、事件键、协议常量，它们不是界面文案。
 NON_UI = re.compile(r"logging::|eventlog::|crash::|\"log\"|json::")
@@ -139,6 +140,24 @@ def main():
                         line = line.replace(quoted, '"' + chinese + '"')
                 lines[index] = line
             text = "\n".join(lines)
+            files[str(target.relative_to(ROOT))] = text
+
+    # 网页端整块在 C++ 原始字符串里，HTML 文本节点与 JS 单引号串都不经过
+    # 上面的引号替换，单独按短语处理（最长优先、整词匹配）。
+    if WEB.exists():
+        target = ROOT / "source/core/remote_page.cpp"
+        if target.exists():
+            text = files.get(str(target.relative_to(ROOT))) or target.read_text("utf-8")
+            pairs = []
+            for line in WEB.read_text("utf-8").splitlines():
+                if not line or line.startswith("#") or "\t" not in line:
+                    continue
+                english, chinese = line.split("\t")[:2]
+                pairs.append((unescape(english), unescape(chinese)))
+            pairs.sort(key=lambda pair: -len(pair[0]))
+            for english, chinese in pairs:
+                text = re.sub(r"(?<![A-Za-z])" + re.escape(english) + r"(?![A-Za-z])",
+                              chinese, text)
             files[str(target.relative_to(ROOT))] = text
 
     applied = len(entries) - len(unmatched)
