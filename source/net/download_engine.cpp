@@ -3,8 +3,9 @@
 #include "fs_util.hpp"
 #include "naming.hpp"
 #include "records.hpp"
+#include "shared_cache.hpp"
 #include "text.hpp"
-#include "tls_clock.hpp"
+#include "tls.hpp"
 #include "units.hpp"
 #include "url.hpp"
 
@@ -28,10 +29,11 @@ namespace {
 
 constexpr size_t FileBufferSize = 256 * 1024;
 constexpr long CurlBufferSize = 128 * 1024;
-// A download starts over at most twice: once when the file changed since the
-// partial download, and once more on one connection when the server
-// mishandles ranges.
-constexpr int MaxAttempts = 3;
+// A download starts over at most three times: once to ask Google Drive for
+// the file instead of its page, once when the file changed since the partial
+// download, and once more on one connection when the server mishandles
+// ranges.
+constexpr int MaxAttempts = 4;
 // Failed connections of a split download that are reopened before giving up.
 constexpr int MaxReconnects = 8;
 // Pieces are split on this boundary so SD card writes stay aligned.
@@ -85,9 +87,12 @@ struct Transfer {
     const Request *request = nullptr;
     Observer *observer = nullptr;
     CURLM *multi = nullptr;
-    CURLSH *share = nullptr;
+    const Trust *trust = nullptr;
     FILE *file = nullptr;
-    std::string url;
+    std::string address; // the link asked for, which names the partial files
+    std::string url;     // what the lead requests for it
+    // The file itself, when the lead reached a page about it instead.
+    std::string instead;
     PartialPaths paths;
     uint64_t fileBytes = 0; // size of the file when this attempt began
 
@@ -116,7 +121,9 @@ struct Transfer {
     uint64_t total = 0;
     std::string filename;
     std::string effectiveUrl;
+    Result::Timing timing; // the lead's, once its answer came
     std::string failure; // set by our own checks, overrides curl's message
+    bool tryLater = false; // ... and what arrived before still holds
     bool noSpace = false; // the SD card is too full for the file
 
     // The response status, and the failure that ended the attempt.
@@ -236,6 +243,38 @@ bool store(Transfer &transfer, Connection &connection, const char *data,
     return true;
 }
 
+// libcurl counts each step from the start of the request, so each one's own
+// time is the difference from the step before. A step that did not happen
+// (TLS on http://) reads 0 and costs nothing.
+Result::Timing timingOf(CURL *curl)
+{
+    const auto ms = [curl](CURLINFO info) {
+        curl_off_t microseconds = 0;
+        curl_easy_getinfo(curl, info, &microseconds);
+        return microseconds > 0 ? microseconds / 1000 : 0;
+    };
+    const curl_off_t named = ms(CURLINFO_NAMELOOKUP_TIME_T);
+    const curl_off_t connected = std::max(named, ms(CURLINFO_CONNECT_TIME_T));
+    const curl_off_t secured =
+        std::max(connected, ms(CURLINFO_APPCONNECT_TIME_T));
+    const curl_off_t answered =
+        std::max(secured, ms(CURLINFO_STARTTRANSFER_TIME_T));
+    Result::Timing timing;
+    timing.dns = static_cast<uint32_t>(named);
+    timing.connect = static_cast<uint32_t>(connected - named);
+    timing.tls = static_cast<uint32_t>(secured - connected);
+    timing.wait = static_cast<uint32_t>(answered - secured);
+    curl_easy_getinfo(curl, CURLINFO_REDIRECT_COUNT, &timing.redirects);
+    return timing;
+}
+
+bool isHtml(CURL *curl)
+{
+    char *type = nullptr;
+    curl_easy_getinfo(curl, CURLINFO_CONTENT_TYPE, &type);
+    return type != nullptr && text::startsWithNoCase(type, "text/html");
+}
+
 // The total size a response describes. requestStart is where the request
 // asked to begin.
 uint64_t responseTotal(const Connection &connection, long status,
@@ -249,6 +288,30 @@ uint64_t responseTotal(const Connection &connection, long status,
     curl_easy_getinfo(connection.curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T,
                       &length);
     return length >= 0 ? requestStart + static_cast<uint64_t>(length) : 0;
+}
+
+// Google Drive answers with a page for a link that redirects to a share
+// link, and for a file it will not give (private, or past its download
+// limit). Asks for the file itself once, and never saves the page. True when
+// the lead's answer was such a page.
+bool drivePage(Transfer &transfer, Connection &lead)
+{
+    if (!lead.contentDisposition.empty() || !isHtml(lead.curl)) {
+        return false;
+    }
+    const std::string file = url::driveDownload(transfer.effectiveUrl);
+    if (!file.empty() && file != transfer.url) {
+        transfer.instead = file;
+        transfer.restart = true;
+        return true;
+    }
+    if (!file.empty() || !url::driveDownload(transfer.url).empty()) {
+        transfer.failure = "Google Drive did not send the file. It may be "
+                           "private or past its download limit.";
+        transfer.tryLater = true;
+        return true;
+    }
+    return false;
 }
 
 // Runs once the headers of the lead's final response are known, before any
@@ -265,6 +328,10 @@ bool begin(Transfer &transfer, Connection &lead)
     transfer.httpStatus = status;
     transfer.effectiveUrl = effective != nullptr ? effective : transfer.url;
     transfer.directUrl = transfer.effectiveUrl;
+    transfer.timing = timingOf(lead.curl);
+    if (drivePage(transfer, lead)) {
+        return false;
+    }
 
     transfer.filename = naming::chooseFilename(lead.contentDisposition,
                                                transfer.effectiveUrl);
@@ -302,7 +369,7 @@ bool begin(Transfer &transfer, Connection &lead)
     }
 
     ResumeInfo &info = transfer.info;
-    info.url = transfer.url;
+    info.url = transfer.address;
     // A 206 answered our If-Range, so the stored validators still hold even
     // when the response leaves them out.
     if (status != 206) {
@@ -508,13 +575,10 @@ void configure(Transfer &transfer, Connection &connection)
     curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-    useLocalClock(curl);
-    if (!request.caFile.empty()) {
-        curl_easy_setopt(curl, CURLOPT_CAINFO, request.caFile.c_str());
-    }
-    // Shares DNS answers and TLS sessions, so later connections skip most
-    // of the handshake.
-    curl_easy_setopt(curl, CURLOPT_SHARE, transfer.share);
+    transfer.trust->use(curl);
+    // DNS answers and TLS sessions, so later connections skip most of the
+    // handshake, this download's and those of what comes after it.
+    curl_easy_setopt(curl, CURLOPT_SHARE, sharedCache());
     curl_easy_setopt(curl, CURLOPT_PRIVATE, &connection);
     curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, connection.errorBuffer);
     curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, CurlBufferSize);
@@ -610,6 +674,12 @@ void finish(Transfer &transfer, Connection &connection, CURLcode code)
         curl_easy_getinfo(connection.curl, CURLINFO_EFFECTIVE_URL, &effective);
         if (effective != nullptr) {
             transfer.effectiveUrl = effective;
+        }
+        transfer.timing = timingOf(connection.curl);
+        // A page answers a resumed request without its range, which libcurl
+        // turns down before the body would reach begin.
+        if (code == CURLE_RANGE_ERROR) {
+            drivePage(transfer, connection);
         }
         // An empty body never reaches the write callback.
         if (code == CURLE_OK && !begin(transfer, connection)) {
@@ -855,13 +925,20 @@ Result download(const Request &request, Observer &observer)
         return result;
     }
     const PartialPaths paths = partialPaths(normalised.folder, address);
+    const std::string drive = url::driveDownload(address);
+    std::string lead = drive.empty() ? address : drive;
+    // Every connection of every attempt runs on this thread.
+    const Trust trust(normalised.caFile);
 
     bool allowSplit = true;
+    bool mayResume = true;
     for (int attempt = 0; attempt < MaxAttempts; ++attempt) {
         Transfer transfer;
         transfer.request = &normalised;
         transfer.observer = &observer;
-        transfer.url = address;
+        transfer.trust = &trust;
+        transfer.address = address;
+        transfer.url = lead;
         transfer.paths = paths;
         transfer.allowSplit = allowSplit;
         const auto began = std::chrono::steady_clock::now();
@@ -872,12 +949,13 @@ Result download(const Request &request, Observer &observer)
         std::string stored;
         ResumeInfo previous;
         const int64_t existing = fs::fileSize(paths.data);
-        if (normalised.allowResume && attempt == 0 && existing > 0 &&
+        if (normalised.allowResume && mayResume && existing > 0 &&
             fs::readFile(paths.info, stored) &&
             parseResumeInfo(stored, previous) && previous.url == address &&
             !ifRangeValidator(previous).empty()) {
             restore(transfer, previous, static_cast<uint64_t>(existing));
         }
+        mayResume = false;
         if (!transfer.resuming) {
             fs::removeFile(paths.data);
             fs::removeFile(paths.info);
@@ -901,13 +979,6 @@ Result download(const Request &request, Observer &observer)
             : 0;
 
         transfer.multi = curl_multi_init();
-        transfer.share = curl_share_init();
-        if (transfer.share != nullptr) {
-            curl_share_setopt(transfer.share, CURLSHOPT_SHARE,
-                              CURL_LOCK_DATA_DNS);
-            curl_share_setopt(transfer.share, CURLSHOPT_SHARE,
-                              CURL_LOCK_DATA_SSL_SESSION);
-        }
         const uint64_t resumedBytes = receivedBytes(transfer);
         if (transfer.resuming) {
             observer.onResumed(resumedBytes);
@@ -919,10 +990,9 @@ Result download(const Request &request, Observer &observer)
                 break;
             }
         }
-        if (transfer.multi == nullptr || transfer.share == nullptr ||
+        if (transfer.multi == nullptr ||
             (first != nullptr && !open(transfer, *first, true))) {
             curl_multi_cleanup(transfer.multi);
-            curl_share_cleanup(transfer.share);
             std::fclose(transfer.file);
             if (!transfer.resuming) {
                 fs::removeFile(paths.data);
@@ -934,7 +1004,6 @@ Result download(const Request &request, Observer &observer)
             run(transfer);
         }
         curl_multi_cleanup(transfer.multi);
-        curl_share_cleanup(transfer.share);
         const bool closed = std::fclose(transfer.file) == 0;
 
         result.httpStatus = transfer.httpStatus;
@@ -945,6 +1014,7 @@ Result download(const Request &request, Observer &observer)
             : transfer.effectiveUrl;
         result.resumed = transfer.resuming;
         result.connections = transfer.peakConnections;
+        result.timing = transfer.timing;
         result.transferred = receivedBytes(transfer) - resumedBytes;
         result.seconds = std::chrono::duration<double>(
                              std::chrono::steady_clock::now() - began)
@@ -971,6 +1041,17 @@ Result download(const Request &request, Observer &observer)
             return result;
         }
 
+        if (transfer.restart && !transfer.instead.empty()) {
+            // Nothing was written, so an earlier partial download of the
+            // file still holds.
+            lead = transfer.instead;
+            mayResume = transfer.resuming;
+            if (!transfer.resuming) {
+                fs::removeFile(paths.data);
+                fs::removeFile(paths.info);
+            }
+            continue;
+        }
         if (transfer.restart) {
             fs::removeFile(paths.data);
             fs::removeFile(paths.info);
@@ -1011,9 +1092,10 @@ Result download(const Request &request, Observer &observer)
                 describeFailure(code, result.httpStatus, result.detail);
         }
 
-        const bool resumable = normalised.allowResume && closed &&
-                               transfer.failure.empty() &&
-                               isTransient(code, result.httpStatus);
+        const bool resumable =
+            normalised.allowResume && closed &&
+            (transfer.tryLater || (transfer.failure.empty() &&
+                                   isTransient(code, result.httpStatus)));
         if (resumable) {
             saveInfo(transfer);
         }

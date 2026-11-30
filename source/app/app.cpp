@@ -6,6 +6,7 @@
 #include "finalize.hpp"
 #include "fs_util.hpp"
 #include "installer.hpp"
+#include "led.hpp"
 #include "library.hpp"
 #include "logging.hpp"
 #include "naming.hpp"
@@ -179,6 +180,7 @@ App::App()
     startIndexLoad();
     ui::setFrameHook([this]() {
         awake::update();
+        led::update(awake::isLidClosed());
         pollUpdate();
         pollLibrary();
         pollIndex();
@@ -359,7 +361,10 @@ App::Start App::startDownload(const std::string &address, std::string folder)
                     ui::Tone::Error, link);
         return Start::Cancelled;
     }
+    // The host is looked up and shaken hands with while the person reads.
+    tasks::warmUp(link);
     const Confirm confirmed = confirmDownload(link, folder);
+    tasks::stopWarmUp();
     if (confirmed == Confirm::Queue) {
         addToQueue({link}, folder, true);
         return Start::Queued;
@@ -1067,8 +1072,9 @@ void App::offerInstall(const std::string &path, const std::string &address,
 
 bool App::replaceRunning(const std::string &path, const cia::Info &info,
                          uint16_t installed, bool deleteAfter, std::string *why,
-                         bool *kept)
+                         InstallDialogs dialogs, bool *kept)
 {
+    const bool sayFailures = dialogs != InstallDialogs::None;
     const auto stopped = [why](const std::string &reason) {
         if (why != nullptr) {
             *why = reason;
@@ -1105,51 +1111,65 @@ bool App::replaceRunning(const std::string &path, const cia::Info &info,
     const int64_t needed = installer::requiredSpace(path, info);
     const int64_t free = platform::sdFreeBytes();
     if (needed > 0 && free >= 0 && needed > free) {
-        ui::message("Not enough space",
-                    name + " needs " + units::bytes(static_cast<uint64_t>(needed)) +
-                        " on the SD card and " +
-                        units::bytes(static_cast<uint64_t>(free)) + " is free.",
-                    ui::Tone::Error);
+        if (sayFailures) {
+            ui::message("Not enough space",
+                        name + " needs " + units::bytes(static_cast<uint64_t>(needed)) +
+                            " on the SD card and " +
+                            units::bytes(static_cast<uint64_t>(free)) + " is free.",
+                        ui::Tone::Error);
+        }
         return stopped("It needs " + units::bytes(static_cast<uint64_t>(needed)) +
                        " on the SD card and " +
                        units::bytes(static_cast<uint64_t>(free)) + " is free.");
     }
 
     // AM refuses an older version, or the same one, over the installed one,
-    // and the running one is not removed until this one is in whole: taken
-    // in without being committed, it is checked as it goes.
-    const installer::Result result =
+    // and removing a title deletes its folder, a pending import of it with
+    // it, so a copy taken in uncommitted cannot outlive the removal (it left
+    // a console without 3dsDL). The CIA goes in uncommitted only to be checked
+    // whole, that copy is dropped, and the real install follows the removal:
+    // the file has passed AM's checks before anything is removed.
+    const installer::Result checked =
         tasks::install(path, info.titleId, name, info.smdh.icon, false);
+    installer::forgetImport(info.titleId);
     sdChanged("sdmc:/Nintendo 3DS/");
-    if (result.outcome != installer::Outcome::Installed) {
-        installer::forgetImport(info.titleId);
+    if (checked.outcome != installer::Outcome::Installed) {
         const std::string reason =
-            result.versionRefused
+            checked.versionRefused
                 ? "The console will not take this version while " + installedText +
                       " is installed. Start " + name +
                       " from the Homebrew Launcher and install it from there."
-                : result.message;
-        ui::message("Install failed", reason, ui::Tone::Error, name);
+                : checked.message;
+        if (sayFailures) {
+            ui::message("Install failed", reason, ui::Tone::Error, name);
+        }
         return stopped(reason);
     }
     std::string error;
     if (!installer::removeTitle(info.titleId, error)) {
-        installer::forgetImport(info.titleId);
         logging::warn("install.replace", {{"title", cia::titleIdText(info.titleId)},
                                           {"step", "remove"}, {"message", error}});
         const std::string reason = "The running " + name + " could not be removed. " +
                                    error + " Nothing was changed.";
-        ui::message("Not Installed", reason, ui::Tone::Error);
+        if (sayFailures) {
+            ui::message("Not Installed", reason, ui::Tone::Error);
+        }
         return stopped(reason);
     }
-    if (!installer::commitImport(info.titleId, error)) {
+    const installer::Result result =
+        tasks::install(path, info.titleId, name, info.smdh.icon);
+    sdChanged("sdmc:/Nintendo 3DS/");
+    if (result.outcome != installer::Outcome::Installed) {
         logging::error("install.replace", {{"title", cia::titleIdText(info.titleId)},
-                                           {"step", "commit"}, {"message", error}});
+                                           {"step", "install"},
+                                           {"message", result.message}});
         const std::string reason = name + " was removed, and " + fileText +
-                                   " did not go in. " + error +
+                                   " did not go in. " + result.message +
                                    " Install a " + name + " CIA again with FBI or "
                                    "from the Homebrew Launcher.";
-        ui::message("Not Installed", reason, ui::Tone::Error);
+        if (sayFailures) {
+            ui::message("Not Installed", reason, ui::Tone::Error);
+        }
         return stopped(reason);
     }
     logging::info("install.replace", {{"title", cia::titleIdText(info.titleId)},
@@ -1171,12 +1191,16 @@ bool App::replaceRunning(const std::string &path, const cia::Info &info,
 }
 
 bool App::installCia(const std::string &path, const cia::Info &info,
-                     bool deleteAfter, const std::string &address, bool quiet,
-                     bool *alreadyInstalled, std::string *why)
+                     bool deleteAfter, const std::string &address,
+                     InstallDialogs dialogs, bool *alreadyInstalled,
+                     std::string *why)
 {
     if (alreadyInstalled != nullptr) {
         *alreadyInstalled = false;
     }
+    // In a batch the caller says what failed once it is over, so the rest
+    // go in without waiting for OK.
+    const bool sayFailures = dialogs != InstallDialogs::None;
     // Why it stopped, for whoever asked from elsewhere.
     const auto stopped = [why](const std::string &reason) {
         if (why != nullptr) {
@@ -1186,15 +1210,19 @@ bool App::installCia(const std::string &path, const cia::Info &info,
     };
     const std::string name = ciaName(info);
     if (!installer::available()) {
-        ui::message("Cannot install", installer::unavailableReason(),
-                    ui::Tone::Error);
+        if (sayFailures) {
+            ui::message("Cannot install", installer::unavailableReason(),
+                        ui::Tone::Error);
+        }
         return stopped(installer::unavailableReason());
     }
     if (cia::isSystemTitle(info.titleId)) {
-        ui::message("Not installed",
-                    "3dsDL does not install system titles. A broken one can "
-                    "stop the console from starting.",
-                    ui::Tone::Error, cia::titleIdText(info.titleId));
+        if (sayFailures) {
+            ui::message("Not installed",
+                        "3dsDL does not install system titles. A broken one "
+                        "can stop the console from starting.",
+                        ui::Tone::Error, cia::titleIdText(info.titleId));
+        }
         return stopped("3dsDL does not install system titles.");
     }
 
@@ -1286,7 +1314,8 @@ bool App::installCia(const std::string &path, const cia::Info &info,
         if (isRunning) {
             bool kept = false;
             const bool replaced =
-                replaceRunning(path, info, installed, deleteAfter, why, &kept);
+                replaceRunning(path, info, installed, deleteAfter, why, dialogs,
+                               &kept);
             if (alreadyInstalled != nullptr) {
                 *alreadyInstalled = kept;
             }
@@ -1313,7 +1342,7 @@ bool App::installCia(const std::string &path, const cia::Info &info,
         removeFirst = true;
     } else if (isInstalled && installed > info.version) {
         if (isRunning) {
-            return replaceRunning(path, info, installed, deleteAfter, why);
+            return replaceRunning(path, info, installed, deleteAfter, why, dialogs);
         }
         if (!confirmReplace("A newer version of " + name +
                             " is installed")) {
@@ -1327,13 +1356,15 @@ bool App::installCia(const std::string &path, const cia::Info &info,
         const int64_t needed = installer::requiredSpace(path, info);
         const int64_t free = platform::sdFreeBytes();
         if (needed > 0 && free >= 0 && needed > free) {
-            ui::message("Not enough space",
-                        name + " needs " +
-                            units::bytes(static_cast<uint64_t>(needed)) +
-                            " on the SD card and " +
-                            units::bytes(static_cast<uint64_t>(free)) +
-                            " is free.",
-                        ui::Tone::Error);
+            if (sayFailures) {
+                ui::message("Not enough space",
+                            name + " needs " +
+                                units::bytes(static_cast<uint64_t>(needed)) +
+                                " on the SD card and " +
+                                units::bytes(static_cast<uint64_t>(free)) +
+                                " is free.",
+                            ui::Tone::Error);
+            }
             return stopped("It needs " + units::bytes(static_cast<uint64_t>(needed)) +
                            " on the SD card and " +
                            units::bytes(static_cast<uint64_t>(free)) + " is free.");
@@ -1355,8 +1386,10 @@ bool App::installCia(const std::string &path, const cia::Info &info,
         if (removeFirst) {
             std::string error;
             if (!installer::removeTitle(info.titleId, error)) {
-                ui::message("Could not replace " + currentName, error,
-                            ui::Tone::Error);
+                if (sayFailures) {
+                    ui::message("Could not replace " + currentName, error,
+                                ui::Tone::Error);
+                }
                 return stopped("Could not remove the installed " + currentName +
                                ": " + error);
             }
@@ -1377,7 +1410,7 @@ bool App::installCia(const std::string &path, const cia::Info &info,
     sdChanged("sdmc:/Nintendo 3DS/");
 
     if (result.outcome == installer::Outcome::Cancelled) {
-        if (ui::keepRunning()) {
+        if (sayFailures && ui::keepRunning()) {
             ui::message("Install cancelled", result.message);
         }
         return stopped("The install was stopped on the 3DS.");
@@ -1386,8 +1419,10 @@ bool App::installCia(const std::string &path, const cia::Info &info,
         if (!address.empty()) {
             markInstalled(address, path, "Install failed: " + result.message);
         }
-        ui::message("Install failed", result.message, ui::Tone::Error,
-                    name);
+        if (sayFailures) {
+            ui::message("Install failed", result.message, ui::Tone::Error,
+                        name);
+        }
         return stopped(result.message);
     }
 
@@ -1425,7 +1460,7 @@ bool App::installCia(const std::string &path, const cia::Info &info,
                       deleteAfter ? "Installed, file deleted" : "Installed");
     }
 
-    if (quiet) {
+    if (dialogs != InstallDialogs::All) {
         return true;
     }
 
@@ -1732,6 +1767,37 @@ bool App::confirmClearHistory()
     return true;
 }
 
+void App::confirmForgetDevices()
+{
+    ui::Dialog dialog;
+    dialog.header = "Receive";
+    dialog.title =
+        "Forget " + plural(settings_.devices.size(), "allowed device") + "?";
+    dialog.tone = ui::Tone::Warning;
+    dialog.buttons = {"Forget", "Cancel"};
+    dialog.dangerous = 0;
+    dialog.initial = 1;
+    dialog.cancelButton = 1;
+    dialog.drawTop = [&]() {
+        ui::drawTopChrome("Receive", ui::Icon::Chip, ui::color::IconPink);
+        ui::drawPanel();
+        std::vector<ui::Fact> facts;
+        for (const KnownDevice &device : settings_.devices) {
+            if (facts.size() == 5) {
+                facts.push_back({"And", plural(settings_.devices.size() - 5, "more")});
+                break;
+            }
+            facts.push_back({"Device", device.name.empty() ? "Browser" : device.name});
+        }
+        ui::drawFacts(facts);
+    };
+    if (ui::choose(dialog) != 0) {
+        return;
+    }
+    settings_.devices.clear();
+    persistSettings();
+}
+
 void App::historyScreen()
 {
     int cursor = 0;
@@ -1847,12 +1913,15 @@ void App::historyScreen()
         std::vector<ui::MenuItem> items;
         std::vector<Action> actions;
         if (installable) {
-            items.push_back({"Install"});
+            items.push_back({"Install", false, true, ui::Icon::Download,
+                             ui::color::IconGreen});
             actions.push_back(Action::Install);
         }
-        items.push_back({canResume ? "Resume Download" : "Download Again"});
+        items.push_back({canResume ? "Resume Download" : "Download Again", false,
+                         true, ui::Icon::History, ui::color::IconBlue});
         actions.push_back(Action::Download);
-        items.push_back({"Remove from History", true});
+        items.push_back({"Remove from History", true, true, ui::Icon::Trash,
+                         ui::color::IconRed});
         actions.push_back(Action::Remove);
         const int choice = ui::menu(items, [&](int) {
             ui::drawTopChrome("History", ui::Icon::History, ui::color::IconRed);
@@ -2050,7 +2119,10 @@ void App::settingsScreen()
                     {"Sounds", sound::available() ? onOff(settings_.sounds)
                                                   : "Unavailable"},
                     {"Clear Download History",
-                     std::to_string(history_.size())}};
+                     std::to_string(history_.size())},
+                    // Browsers Receive's Always Allow lets in.
+                    {"Forget Allowed Devices",
+                     std::to_string(settings_.devices.size())}};
             },
             [&](int index) {
                 if (index == 0) {
@@ -2067,10 +2139,16 @@ void App::settingsScreen()
                         onOffChoice("Sounds", settings_.sounds);
                         sound::setEnabled(settings_.sounds);
                     }
-                } else if (history_.empty()) {
-                    ui::message("History Is Empty", "There is nothing to clear.");
+                } else if (index == 3) {
+                    if (history_.empty()) {
+                        ui::message("History Is Empty", "There is nothing to clear.");
+                    } else {
+                        confirmClearHistory();
+                    }
+                } else if (settings_.devices.empty()) {
+                    ui::message("No Allowed Devices", "There is nothing to forget.");
                 } else {
-                    confirmClearHistory();
+                    confirmForgetDevices();
                 }
             });
     };

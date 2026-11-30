@@ -2,8 +2,8 @@
 
 #include "awake_policy.hpp"
 
-// Keeps the console out of sleep and its Wi-Fi connected while 3dsDL works,
-// so closing the lid leaves the work going. The screens go dark while the lid
+// Keeps the console out of sleep and its Wi-Fi connected while held (main
+// holds it for as long as 3dsDL runs), so closing the lid leaves work going. The screens go dark while the lid
 // is closed and light again when it opens. Main thread only, apart from
 // lightScreens.
 namespace awake {
@@ -24,6 +24,9 @@ public:
 // Once a frame: follows the lid while the console is held awake, and lets it
 // sleep once the linger is over (at once if the lid is closed).
 void update();
+
+// Whether the lid was closed when last read, for the notification LED.
+bool isLidClosed();
 
 // Lights the screens again if 3dsDL turned them off, for an error screen.
 // Safe from any thread.

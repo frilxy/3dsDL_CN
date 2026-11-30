@@ -4,11 +4,13 @@
 #include "awake.hpp"
 #include "cia.hpp"
 #include "crash.hpp"
+#include "favorites.hpp"
 #include "fetch.hpp"
 #include "file_ops.hpp"
 #include "finalize.hpp"
 #include "fs_util.hpp"
 #include "installer.hpp"
+#include "led.hpp"
 #include "logging.hpp"
 #include "mdns.hpp"
 #include "mdns_responder.hpp"
@@ -34,7 +36,6 @@
 #include <deque>
 #include <initializer_list>
 #include <memory>
-#include <optional>
 #include <map>
 #include <set>
 
@@ -79,6 +80,23 @@ std::string localAddress()
     return inet_ntoa(address);
 }
 
+// A key for a browser Always Allow lets in, from the system's random source
+// (SSLC, opened at start for Mbed TLS). "" when it gives nothing.
+std::string newDeviceKey()
+{
+    uint8_t bytes[DeviceKeyLength / 2] = {};
+    if (R_FAILED(sslcGenerateRandomData(bytes, sizeof(bytes)))) {
+        return "";
+    }
+    static const char digits[] = "0123456789abcdef";
+    std::string key;
+    for (const uint8_t byte : bytes) {
+        key += digits[byte >> 4];
+        key += digits[byte & 15];
+    }
+    return key;
+}
+
 // The name the console answers to on the network, as in http://3ds.local/.
 constexpr const char *NetworkName = "3ds";
 
@@ -101,6 +119,10 @@ struct ReceiveJob {
     std::deque<Asker> asking;
     std::set<std::string> allowed;
     std::set<std::string> denied;
+    // Keys of the browsers Always Allow let in (Settings' devices), and the
+    // key each address was given this time, for its cookie.
+    std::set<std::string> knownKeys;
+    std::map<std::string, std::string> keys;
     // Devices whose links Don't Allow turned away, a list of their own.
     std::set<std::string> linksDenied;
     // The console's own address: it never sends itself links or asks
@@ -111,10 +133,11 @@ struct ReceiveJob {
     std::deque<net::Transfer> reports;
     std::deque<std::string> changed;
     net::ConsoleStatus status;
-    // Requests being served, all but the page's status poll, and how many
-    // have started, so one that comes and goes between frames counts too.
-    std::atomic<int> requests {0};
-    std::atomic<uint32_t> started {0};
+    // Files' favourites as the page sees them, and the stars it gave that
+    // the screen has yet to put in the settings, which the listener never
+    // touches.
+    std::vector<std::string> pageFavorites;
+    std::vector<std::pair<std::string, bool>> pageStars;
 
     ReceiveJob() { LightLock_Init(&lock); }
 
@@ -142,12 +165,27 @@ struct ReceiveJob {
         return any;
     }
 
-    void answer(const std::string &from, bool allow)
+    // key, when not empty, lets the browser at from in from now on.
+    void answer(const std::string &from, bool allow, const std::string &key = "")
     {
         LightLock_Lock(&lock);
         (allow ? allowed : denied).insert(from);
         (allow ? denied : allowed).erase(from);
+        if (allow && !key.empty()) {
+            knownKeys.insert(key);
+            keys[from] = key;
+        }
         LightLock_Unlock(&lock);
+    }
+
+    // Runs on the listener's thread.
+    std::string keyFor(const std::string &from)
+    {
+        LightLock_Lock(&lock);
+        const auto found = keys.find(from);
+        const std::string key = found == keys.end() ? "" : found->second;
+        LightLock_Unlock(&lock);
+        return key;
     }
 
     bool fromConsole(const std::string &from) const
@@ -187,7 +225,7 @@ struct ReceiveJob {
 
     // Runs on the listener's thread.
     net::Access access(const std::string &from, const std::string &device,
-                       bool ask)
+                       const std::string &key, bool ask)
     {
         if (fromConsole(from)) {
             return net::Access::Denied;
@@ -197,7 +235,8 @@ struct ReceiveJob {
         const bool waiting =
             std::any_of(asking.begin(), asking.end(),
                         [&](const Asker &asker) { return asker.from == from; });
-        if (allowed.count(from) != 0) {
+        if (allowed.count(from) != 0 ||
+            (!key.empty() && knownKeys.count(key) != 0)) {
             result = net::Access::Allowed;
         } else if (denied.count(from) != 0) {
             result = net::Access::Denied;
@@ -275,6 +314,40 @@ struct ReceiveJob {
         newReports.swap(reports);
         newChanges.swap(changed);
         LightLock_Unlock(&lock);
+    }
+
+    // Runs on the listener's thread.
+    std::vector<std::string> favoritesNow()
+    {
+        LightLock_Lock(&lock);
+        const std::vector<std::string> copy = pageFavorites;
+        LightLock_Unlock(&lock);
+        return copy;
+    }
+
+    // Runs on the listener's thread.
+    void star(const std::string &favorite, bool on)
+    {
+        LightLock_Lock(&lock);
+        favorites::set(pageFavorites, favorite, on);
+        pageStars.push_back({favorite, on});
+        LightLock_Unlock(&lock);
+    }
+
+    // Puts the page's stars in list, the settings' favourites, and shows the
+    // page list as it is now, with what Files starred meanwhile. True when
+    // the page changed it.
+    bool syncFavorites(std::vector<std::string> &list)
+    {
+        LightLock_Lock(&lock);
+        bool starred = false;
+        for (const auto &asked : pageStars) {
+            starred |= favorites::set(list, asked.first, asked.second);
+        }
+        pageStars.clear();
+        pageFavorites = list;
+        LightLock_Unlock(&lock);
+        return starred;
     }
 };
 
@@ -787,6 +860,8 @@ void App::runQueue(const std::vector<uint64_t> *ids,
     size_t saved = 0;
     std::vector<std::string> savedNames;
     size_t installed = 0;
+    // CIAs that came down but did not go in, with why.
+    std::vector<screens::NotInstalled> notInstalled;
     size_t failed = 0;
     bool stopped = false;
     for (size_t position = 0; position < order.size() && !stopped; ++position) {
@@ -923,15 +998,22 @@ void App::runQueue(const std::vector<uint64_t> *ids,
             continue;
         }
         cia::Info info;
-        std::string error;
-        if (readCia(placed.path, info, error) &&
+        std::string why;
+        // On its own the queue names what did not go in once it is done, so
+        // the downloads after it go on; Receive, which lists each link, says
+        // a failure as it happens.
+        const InstallDialogs dialogs =
+            results == nullptr ? InstallDialogs::None : InstallDialogs::Failures;
+        if (readCia(placed.path, info, why) &&
             installCia(placed.path, info,
                        ciaAction == CiaAction::InstallAndDelete, item.url,
-                       true)) {
+                       dialogs, nullptr, &why)) {
             ++installed;
             if (results != nullptr) {
                 results->back().status = HistoryStatus::Installed;
             }
+        } else if (results == nullptr) {
+            notInstalled.push_back({basename(placed.path), why});
         }
     }
     if (results != nullptr) {
@@ -941,6 +1023,9 @@ void App::runQueue(const std::vector<uint64_t> *ids,
     std::string summary = plural(saved, "file") + " downloaded";
     if (installed > 0) {
         summary += ", " + std::to_string(installed) + " installed";
+    }
+    if (!notInstalled.empty()) {
+        summary += ", " + std::to_string(notInstalled.size()) + " not installed";
     }
     if (failed > 0) {
         summary += ", " + std::to_string(failed) + " failed";
@@ -960,10 +1045,16 @@ void App::runQueue(const std::vector<uint64_t> *ids,
     if (savedNames.size() > 6) {
         names += " and " + std::to_string(savedNames.size() - 6) + " more";
     }
-    ui::message(failed == 0 && !stopped ? "Queue Done" : "Queue Finished",
-                summary,
-                failed == 0 && !stopped ? ui::Tone::Success
-                                        : ui::Tone::Warning,
+    // What did not go in comes first, with why, then the queue's own
+    // summary with what was saved.
+    if (!notInstalled.empty()) {
+        screens::showNotInstalled(plural(notInstalled.size(), "CIA") +
+                                      " not installed.",
+                                  notInstalled);
+    }
+    const bool allWell = failed == 0 && !stopped && notInstalled.empty();
+    ui::message(allWell ? "Queue Done" : "Queue Finished", summary,
+                allWell ? ui::Tone::Success : ui::Tone::Warning,
                 names.empty() ? "" : "Saved: " + names + ".");
 }
 
@@ -1040,9 +1131,9 @@ void App::queueScreen()
         }
         const QueuedLink item = queue_[result.index];
         const int choice = ui::menu(
-            {{"Download Now", false, true},
-             {"Remove", true, true},
-             {"Remove All", true, true}},
+            {{"Download Now", false, true, ui::Icon::Download, ui::color::IconGreen},
+             {"Remove", true, true, ui::Icon::Trash, ui::color::IconRed},
+             {"Remove All", true, true, ui::Icon::Trash, ui::color::IconRed}},
             [&](int) {
                 ui::drawTopChrome("Queue", ui::Icon::Download,
                                   ui::color::IconGreen);
@@ -1095,8 +1186,8 @@ void App::receiveScreen()
     }
     net::FileSharing sharing;
     sharing.root = "sdmc:";
-    // The page's sidebar: the Download Folder, the usual homebrew folders
-    // and Files' favourites, each once.
+    // The page's sidebar: the Download Folder and the usual homebrew
+    // folders, each once, then Files' favourites.
     std::set<std::string> listed;
     const auto place = [&](std::vector<net::Place> &into, std::string path) {
         while (path.size() > 6 && path.back() == '/') {
@@ -1113,12 +1204,20 @@ void App::receiveScreen()
     for (const char *folder : {"sdmc:/3ds", "sdmc:/cias", "sdmc:/3ds/Checkpoint"}) {
         place(sharing.places, folder);
     }
-    for (const std::string &favorite : settings_.favorites) {
-        place(sharing.favorites, favorite);
-    }
+    job.pageFavorites = settings_.favorites;
+    sharing.favorites = [&job]() { return job.favoritesNow(); };
+    sharing.star = [&job](const std::string &favorite, bool on) {
+        job.star(favorite, on);
+    };
     job.self = localAddress();
+    for (const KnownDevice &device : settings_.devices) {
+        job.knownKeys.insert(device.key);
+    }
     sharing.access = [&job](const std::string &from, const std::string &device,
-                            bool ask) { return job.access(from, device, ask); };
+                            const std::string &key, bool ask) {
+        return job.access(from, device, key, ask);
+    };
+    sharing.keyFor = [&job](const std::string &from) { return job.keyFor(from); };
     sharing.refuseLinks = [&job](const std::string &from) {
         return job.refusesLinks(from);
     };
@@ -1131,14 +1230,9 @@ void App::receiveScreen()
         job.progress(transfer);
     };
     sharing.changed = [&job](const std::string &path) { job.pathChanged(path); };
-    sharing.working = [&job](bool starting) {
-        if (starting) {
-            ++job.requests;
-            ++job.started;
-        } else {
-            --job.requests;
-        }
-    };
+    // Each request but the status poll is work for the LED, on the server's
+    // thread.
+    sharing.working = [](bool starting) { led::working(starting); };
     // Room for the network to keep filling while an upload's last piece is
     // written to the SD card, so the sender is not told to wait.
     sharing.socketBufferSize = 128 * 1024;
@@ -1196,8 +1290,11 @@ void App::receiveScreen()
     bool nameSettled = false;
     std::string hostname; // for log.txt, once settled
 
-    std::optional<awake::Hold> keptAwake;
-    uint32_t requestsSeen = 0;
+    // Awake, and Wi-Fi held, for as long as Receive is open, so the page
+    // still reaches the console with the lid shut between transfers (issue
+    // #13). main holds the console awake for the whole run as well; this one
+    // keeps Receive's own promise should that change.
+    const awake::Hold keptAwake;
     // The newest report, for the top screen, which shows a finished file a
     // moment longer so a batch does not flicker between its files.
     net::Transfer current;
@@ -1217,6 +1314,9 @@ void App::receiveScreen()
         std::deque<net::Transfer> reports;
         std::deque<std::string> changes;
         job.takeReports(reports, changes);
+        if (job.syncFavorites(settings_.favorites)) {
+            persistSettings();
+        }
         const int64_t now = clockNow();
         for (const net::Transfer &report : reports) {
             // A batch is measured as one, so its speed and time left carry
@@ -1238,6 +1338,9 @@ void App::receiveScreen()
             } else if (report.finished) {
                 ++failed;
             }
+            if (report.finished) {
+                led::finished(report.ok);
+            }
             receiveLog_.transfer(report, now);
         }
         for (const std::string &path : changes) {
@@ -1257,30 +1360,14 @@ void App::receiveScreen()
         ~Unhook() { app.takePageChanges_ = nullptr; }
     } unhook{*this};
 
-    // Someone using the page holds the console awake, and the linger after
-    // each request covers the gap before the next, so closing the lid never
-    // cuts a batch off between files (issue #13).
-    const auto holdAwake = [&]() {
-        const uint32_t started = job.started.load();
-        const bool inUse = job.requests.load() > 0 || started != requestsSeen;
-        requestsSeen = started;
-        if (inUse != keptAwake.has_value()) {
-            if (keptAwake) {
-                keptAwake.reset();
-            } else {
-                keptAwake.emplace();
-            }
-        }
-    };
-
     const auto askAbout = [&](const ReceiveJob::Asker &asker) {
         const std::string who = whoIs(asker.device, asker.from);
         ui::Dialog dialog;
         dialog.header = "Receive";
         dialog.title = "Let " + who + " manage files on the SD card?";
         dialog.tone = ui::Tone::Warning;
-        dialog.buttons = {"Allow", "Don't Allow"};
-        dialog.cancelButton = 1;
+        dialog.buttons = {"Allow", "Always Allow", "Don't Allow"};
+        dialog.cancelButton = 2;
         dialog.drawTop = [&]() {
             ui::drawTopChrome("Receive", ui::Icon::Chip, ui::color::IconPink);
             ui::drawPanel();
@@ -1289,11 +1376,19 @@ void App::receiveScreen()
                 facts.push_back({"Device", asker.device});
             }
             facts.push_back({"Address", asker.from});
-            facts.push_back({"Until", "You leave Receive"});
             ui::drawFacts(facts);
         };
         job.setState("asking", "Asking whether " + who + " may use the SD card.");
-        job.answer(asker.from, ui::choose(dialog) == 0);
+        const int choice = ui::choose(dialog);
+        std::string key;
+        if (choice == 1) {
+            key = newDeviceKey();
+            if (!key.empty()) {
+                settings_.devices.push_back({key, asker.device});
+                persistSettings();
+            }
+        }
+        job.answer(asker.from, choice == 0 || choice == 1, key);
         job.setState("ready");
     };
 
@@ -1316,8 +1411,8 @@ void App::receiveScreen()
             std::string why;
             bool already = false;
             const bool ok = readCia(path, info, why) &&
-                            installCia(path, info, deleteAfter, "", true,
-                                       &already, &why);
+                            installCia(path, info, deleteAfter, "",
+                                       InstallDialogs::Failures, &already, &why);
             const bool went = ok && !already;
             if (!went) {
                 if (why.empty()) {
@@ -1835,7 +1930,6 @@ void App::receiveScreen()
             named = "http://" + hostname + port;
             nameSettled = true;
         }
-        holdAwake();
         takeReports();
         ReceiveJob::Asker asker;
         net::Received received;
@@ -1922,11 +2016,14 @@ void App::receivedOptions(net::ReceiveLog::Row row, const std::string &address)
     std::vector<ui::MenuItem> items;
     if (installable) {
         options = {Option::Install, Option::InstallAndDelete};
-        items = {{"Install"}, {"Install and Delete File"}};
+        items = {{"Install", false, true, ui::Icon::Download, ui::color::IconGreen},
+                 {"Install and Delete File", false, true, ui::Icon::Download,
+                  ui::color::IconGreen}};
     }
     if (there) {
         options.push_back(Option::Show);
-        items.push_back({"Show in Files"});
+        items.push_back({"Show in Files", false, true, ui::Icon::Folder,
+                         ui::color::IconOrange});
     }
     const std::vector<ui::Fact> facts = rowFacts(row);
     const int choice = ui::menu(items, [&](int) {

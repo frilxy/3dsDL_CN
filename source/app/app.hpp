@@ -17,6 +17,7 @@
 #include <atomic>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -93,27 +94,35 @@ private:
     // Asks what to do with a CIA that just finished downloading.
     void offerInstall(const std::string &path, const std::string &address,
                       const std::string &summary);
+    // Which of installCia's dialogs show. Its questions (replacing what is
+    // installed, a title only the New 3DS starts) are always asked.
+    enum class InstallDialogs {
+        All,      // how it went, and what can be done next
+        Failures, // one of several in a row: only why one did not go in
+        None,     // one of a batch that names each failure itself, from why
+    };
     // Installs the CIA at path after the checks and questions that come
     // first. address is the download it came from, or "" for a file picked
     // on the SD card. Returns true when it was installed.
-    // quiet skips the success screen, for installing several in a row.
     // True once the CIA's title is installed, including when the same
     // version already was and the person chose to keep it; alreadyInstalled
     // then says so. why, when given, is set to the reason it was not
     // installed, or to why nothing went in when it was already, for
-    // whoever asked from elsewhere (the Receive page).
+    // whoever asked from elsewhere (the Receive page, a batch's summary).
     bool installCia(const std::string &path, const cia::Info &info,
                     bool deleteAfter, const std::string &address,
-                    bool quiet = false, bool *alreadyInstalled = nullptr,
-                    std::string *why = nullptr);
+                    InstallDialogs dialogs = InstallDialogs::All,
+                    bool *alreadyInstalled = nullptr, std::string *why = nullptr);
     // Puts an older version of the running app (3dsDL itself), or the same
-    // one again, in its place: the CIA goes in whole but uncommitted, then
-    // the running one is removed and the new one committed, so only that
-    // last step can leave it uninstalled. It starts again afterwards. kept,
-    // when given, is set when the same version was asked about and kept.
+    // one again, in its place: the CIA goes in uncommitted to check it goes
+    // in whole, that copy is dropped, the running one is removed, then the
+    // CIA is installed. Only that last install can leave it uninstalled, with
+    // a file AM has just taken whole. It starts again afterwards. kept, when
+    // given, is set when the same version was asked about and kept. Failures
+    // have dialogs unless dialogs is InstallDialogs::None.
     bool replaceRunning(const std::string &path, const cia::Info &info,
                         uint16_t installed, bool deleteAfter, std::string *why,
-                        bool *kept = nullptr);
+                        InstallDialogs dialogs, bool *kept = nullptr);
     void markInstalled(const std::string &address, const std::string &path,
                        const std::string &message);
 
@@ -132,21 +141,22 @@ private:
     // sorted, for the picture viewer's previous and next.
     void openFile(const std::string &path,
                   const std::vector<fs::Entry> *folder = nullptr);
-    // Picks how Files orders folders; changes apply as they are picked.
-    // folder is shown on the top screen when given. True when it changed.
+    // Picks how Files orders folders and whether hidden files show;
+    // changes apply as they are picked. folder is shown on the top screen
+    // when given. True when the order changed.
     bool sortScreen(const std::string &folder);
     void ciaOptions(const std::string &path);
-    // Options for the marked entries, or the highlighted one. Returns true
-    // when the folder's contents may have changed.
-    // entries is the folder as read so far, complete once all of it is;
-    // options that need every entry wait for that.
-    bool entryOptions(const std::string &folder,
-                      const std::vector<std::string> &paths,
-                      std::vector<std::string> &marked,
-                      const std::vector<fs::Entry> &entries, bool complete);
-    bool folderOptions(const std::string &folder,
-                       const std::vector<fs::Entry> &entries, bool complete,
-                       std::vector<std::string> &marked);
+    // The options sheet: a page for paths (the marked entries, or the
+    // highlighted one; none for an empty folder) and one for the folder,
+    // opening on the folder's when onFolder. Returns true when the
+    // folder's contents may have changed. entries is the folder as read so
+    // far, complete once all of it is; options that need every entry wait
+    // for that.
+    bool fileOptions(const std::string &folder,
+                     const std::vector<std::string> &paths,
+                     std::vector<std::string> &marked,
+                     const std::vector<fs::Entry> &entries, bool complete,
+                     bool onFolder);
     void textEditor(const std::string &path);
     void hexViewer(const std::string &path);
     void pictureViewer(const std::vector<std::string> &pictures,
@@ -173,6 +183,8 @@ private:
 
     void historyScreen();
     bool confirmClearHistory();
+    // Forgets the browsers Receive's Always Allow lets in, once asked.
+    void confirmForgetDevices();
     void settingsScreen();
     void aboutScreen();
     // Where to report a problem, as QR codes to scan, in report.cpp.
@@ -201,12 +213,24 @@ private:
     void startIndexLoad();
     void pollIndex();
     void saveIndex();
-    void titleList(bool software);
+    // Waits, with a progress bar, until everything is read; false, after
+    // saying why, when it could not be.
+    bool waitForLibrary();
+    // The Titles list's rows as the library stands, named; folders are
+    // Checkpoint's, for naming what is gone (see softwareName).
+    std::vector<titles::Group> titleGroups(const titles::Index &index,
+                                           const std::vector<std::string> &folders) const;
     // Order (saved) and what the list shows (until 3dsDL closes).
-    void titleSortScreen(bool software);
-    void titleOptions(titles::Title title);
-    void extraDataScreen();
-    void ticketsScreen();
+    void titleSortScreen();
+    // One row's page: what can be done with it, deleting last. key names
+    // the row (titleKey); the page closes when nothing of it is left.
+    void titlePage(const std::string &key, const std::vector<std::string> &folders);
+    // The jobs for all titles: unfinished installs, unused and deleted
+    // tickets, seeds.
+    void titlesOptions();
+    // Deletes tickets of software that is not installed, after asking,
+    // saving each first or saying it cannot be.
+    void deleteTickets(const std::vector<uint64_t> &tickets, const std::string &name);
     void deleteUnusedTickets();
     // A name for software that may be gone: installed, remembered from when
     // it was (knownNames_), or from a Checkpoint backup folder in folders;
@@ -215,14 +239,15 @@ private:
                              const std::vector<std::string> &folders) const;
     // Asks whether to delete tickets that cannot be saved first, showing
     // what each belonged to, whether it was bought on this console and a CIA
-    // that would bring it back. True for yes.
+    // that would bring it back. True for yes, with what was shown about each
+    // in shown, for library::deleteTicket's log. Stopping the look at them
+    // counts as no.
     bool confirmUnsavedTickets(const std::vector<uint64_t> &tickets,
-                               const std::string &why);
-    void cleanUpScreen();
+                               const std::string &why,
+                               std::map<uint64_t, library::TicketFacts> &shown);
     void importSeeds();
 
     // Save data and extra data, in saves_screens.cpp.
-    void saveTitlesScreen();
     void saveDataScreen(const savedata::Target &target,
                         const std::vector<uint16_t> &icon);
     void dataBrowser(const savedata::Target &target);
@@ -339,7 +364,6 @@ private:
     std::unique_ptr<fileindex::Index> loadingIndex_;
     std::atomic<bool> indexLoaded_ {false};
     titles::Show softwareShow_ = titles::Show::All;
-    titles::Show addOnShow_ = titles::Show::All;
     std::vector<QueuedLink> queue_;
     uint64_t nextQueueId_ = 1;
     // What Receive has taken in and sent out since 3dsDL started.

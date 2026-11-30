@@ -2,6 +2,7 @@
 #include "awake.hpp"
 #include "crash.hpp"
 #include "installer.hpp"
+#include "led.hpp"
 #include "logging.hpp"
 #include "sound.hpp"
 #include "ui.hpp"
@@ -80,6 +81,7 @@ struct Services {
         sound::init();
 
         awake::init();
+        led::init();
 
         const CURLcode code = curl_global_init(CURL_GLOBAL_DEFAULT);
         if (code != CURLE_OK) {
@@ -93,6 +95,7 @@ struct Services {
 
     ~Services()
     {
+        led::exit();
         awake::exit();
         sound::exit();
         installer::exit();
@@ -140,6 +143,9 @@ int main(int argc, char **argv)
         Services services;
         std::string error;
         if (services.start(error)) {
+            // Awake with Wi-Fi held for as long as 3dsDL is open: a closed
+            // lid only darkens the screens, and nothing waits for it to open.
+            const awake::Hold open;
             App app;
             app.run();
         } else {

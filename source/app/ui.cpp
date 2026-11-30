@@ -2,6 +2,7 @@
 
 #include "crash.hpp"
 #include "image.hpp"
+#include "led.hpp"
 #include "logging.hpp"
 #include "platform.hpp"
 #include "sound.hpp"
@@ -11,6 +12,7 @@
 #include "stb_image.h"
 
 #include <algorithm>
+#include <optional>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -35,6 +37,7 @@ bool closing = false;
 bool onBottom = false;
 uint64_t startTime = 0;
 bool ptmu = false;
+bool mcuHwc = false; // for the battery's percentage
 
 // citro2d draws the system font at 30 / cellHeight; matching that keeps the
 // measurements below identical to what ends up on screen.
@@ -123,6 +126,8 @@ constexpr uint64_t ScreenIn = 150;
 constexpr uint64_t FadeIn = 200;
 uint64_t touchLockStart = 0;
 bool touchLocked = false;
+// The buttons held in the last readInput, for what is drawn to follow them.
+u32 heldKeys = 0;
 uint64_t fadeStart = 0;
 bool fading = false;
 std::string lastScreen;
@@ -392,10 +397,11 @@ void atlasQuad(float x, float y, float w, float h, float u0, float v0,
                           bottomRight);
         return;
     }
-    const float size = static_cast<float>(IconAtlasSize);
+    const float wide = static_cast<float>(IconAtlasWidth);
+    const float high = static_cast<float>(IconAtlasHeight);
     Tex3DS_SubTexture sub = {static_cast<u16>(std::max(1.0f, w)),
-                             static_cast<u16>(std::max(1.0f, h)), u0 / size,
-                             1.0f - v0 / size, u1 / size, 1.0f - v1 / size};
+                             static_cast<u16>(std::max(1.0f, h)), u0 / wide,
+                             1.0f - v0 / high, u1 / wide, 1.0f - v1 / high};
     const C2D_Image image = {&atlasTexture, &sub};
     C2D_DrawParams params = {{x, y, w, h}, {0, 0}, Depth, 0};
     C2D_ImageTint tint;
@@ -722,14 +728,14 @@ void loadAtlas()
         return;
     }
     // White with the icon's coverage as alpha, so a tint colours it.
-    if (width == IconAtlasSize && height == IconAtlasSize &&
-        makeTexture(atlasTexture, IconAtlasSize, IconAtlasSize, GPU_LA8)) {
+    if (width == IconAtlasWidth && height == IconAtlasHeight &&
+        makeTexture(atlasTexture, IconAtlasWidth, IconAtlasHeight, GPU_LA8)) {
         uint16_t *texels = static_cast<uint16_t *>(atlasTexture.data);
-        for (uint32_t y = 0; y < IconAtlasSize; ++y) {
-            for (uint32_t x = 0; x < IconAtlasSize; ++x) {
-                texels[image::tiledIndex(x, y, IconAtlasSize)] =
+        for (uint32_t y = 0; y < IconAtlasHeight; ++y) {
+            for (uint32_t x = 0; x < IconAtlasWidth; ++x) {
+                texels[image::tiledIndex(x, y, IconAtlasWidth)] =
                     static_cast<uint16_t>(
-                        0xff00 | pixels[(y * IconAtlasSize + x) * 4 + 3]);
+                        0xff00 | pixels[(y * IconAtlasWidth + x) * 4 + 3]);
             }
         }
         C3D_TexFlush(&atlasTexture);
@@ -753,7 +759,8 @@ struct Status {
     uint64_t checked = 0;
     int bars = 0;
     bool connected = false;
-    int battery = 5;
+    int battery = 5;  // PTM's level, 0 to 5
+    int percent = -1; // the MCU's, 0 to 100, or -1 when it cannot be read
     bool charging = false;
     int64_t sdFree = -1; // -1 when the card cannot be read
 };
@@ -783,6 +790,10 @@ void refreshStatus()
             status.charging = charging != 0;
         }
     }
+    u8 percent = 0;
+    status.percent = mcuHwc && R_SUCCEEDED(MCUHWC_GetBatteryLevel(&percent))
+                         ? std::min(100, static_cast<int>(percent))
+                         : -1;
 }
 
 // --- Buttons ---------------------------------------------------------------------
@@ -1040,6 +1051,8 @@ bool init()
     loadFontMetrics();
     prepareAscii();
     ptmu = R_SUCCEEDED(ptmuInit());
+    // Shared with the LED's: libctru counts who has it open.
+    mcuHwc = R_SUCCEEDED(mcuHwcInit());
     startTime = osGetTime();
     hidSetRepeatParameters(20, 6);
     return true;
@@ -1073,6 +1086,10 @@ void shutdown()
     if (ptmu) {
         ptmuExit();
         ptmu = false;
+    }
+    if (mcuHwc) {
+        mcuHwcExit();
+        mcuHwc = false;
     }
     if (textBuffer != nullptr) {
         C2D_TextBufDelete(textBuffer);
@@ -1139,13 +1156,16 @@ void enterScreen(const std::string &id)
 // buttons come from lines appended to sdmc:/3ds/3dsDL/input.txt, so Azahar
 // can be driven without having focus. A line is "tap X Y" in bottom screen
 // pixels or "key NAME" (A, B, X, Y, L, R, START, SELECT, UP, DOWN, LEFT,
-// RIGHT). Each is held for a few frames, then released.
+// RIGHT). Each is held for a few frames, then released; "hold NAME FRAMES"
+// holds a key that long, to see what shows while it is down, and
+// "press X Y FRAMES" holds a touch, for a long press.
 namespace scripted {
 
 struct Step {
     u32 key = 0; // KEY_TOUCH for a tap
     u16 x = 0;
     u16 y = 0;
+    int frames = 4; // held for
 };
 
 std::vector<Step> steps;
@@ -1187,12 +1207,23 @@ void readNew()
         char name[16] = {};
         unsigned x = 0;
         unsigned y = 0;
+        unsigned frames = 0;
         Step step;
         if (std::sscanf(line, "%15s %u %u", word, &x, &y) == 3 &&
             std::strcmp(word, "tap") == 0) {
             step.key = KEY_TOUCH;
             step.x = static_cast<u16>(x);
             step.y = static_cast<u16>(y);
+        } else if (std::sscanf(line, "%15s %u %u %u", word, &x, &y, &frames) == 4 &&
+                   std::strcmp(word, "press") == 0) {
+            step.key = KEY_TOUCH;
+            step.x = static_cast<u16>(x);
+            step.y = static_cast<u16>(y);
+            step.frames = static_cast<int>(std::min(frames, 600u));
+        } else if (std::sscanf(line, "%15s %15s %u", word, name, &x) == 3 &&
+                   std::strcmp(word, "hold") == 0) {
+            step.key = keyNamed(name);
+            step.frames = static_cast<int>(std::min(x, 600u));
         } else if (std::sscanf(line, "%15s %15s", word, name) == 2 &&
                    std::strcmp(word, "key") == 0) {
             step.key = keyNamed(name);
@@ -1218,8 +1249,9 @@ void apply(Input &input, touchPosition &last)
         current = steps[next++];
         frame = 0;
     }
-    // Held for frames 0-3, released on 4, then a pause before the next.
-    if (frame < 4) {
+    // Held for its frames (0-3 for a tap or key), released on the next,
+    // then a pause before the next step.
+    if (frame < current.frames) {
         input.held |= current.key;
         if (frame == 0) {
             input.down |= current.key;
@@ -1229,10 +1261,10 @@ void apply(Input &input, touchPosition &last)
             last.px = current.x;
             last.py = current.y;
         }
-    } else if (frame == 4) {
+    } else if (frame == current.frames) {
         input.up |= current.key;
     }
-    if (++frame > 10) {
+    if (++frame > current.frames + 6) {
         frame = -1;
     }
 }
@@ -1266,6 +1298,7 @@ Input readInput()
         input.held &= ~KEY_TOUCH;
         input.up &= ~KEY_TOUCH;
     }
+    heldKeys = input.held;
     return input;
 }
 
@@ -1759,10 +1792,10 @@ void drawIcon(Icon icon, float x, float y, float size, u32 tint)
     const float cellSize = static_cast<float>(IconSizes[pick]);
     Tex3DS_SubTexture &sub = atlasSub[atlasSubNext++ % 64];
     sub = {static_cast<u16>(cellSize), static_cast<u16>(cellSize),
-           cell.x / static_cast<float>(IconAtlasSize),
-           1.0f - cell.y / static_cast<float>(IconAtlasSize),
-           (cell.x + cellSize) / IconAtlasSize,
-           1.0f - (cell.y + cellSize) / IconAtlasSize};
+           cell.x / static_cast<float>(IconAtlasWidth),
+           1.0f - cell.y / static_cast<float>(IconAtlasHeight),
+           (cell.x + cellSize) / IconAtlasWidth,
+           1.0f - (cell.y + cellSize) / IconAtlasHeight};
     const C2D_Image image = {&atlasTexture, &sub};
     C2D_ImageTint shade;
     C2D_PlainImageTint(&shade, tint, 1.0f);
@@ -1888,8 +1921,15 @@ void drawStatusBar()
     std::snprintf(clock, sizeof(clock), "%d/%d (%s)  %d:%02d",
                   parts.tm_mon + 1, parts.tm_mday, Days[parts.tm_wday % 7],
                   parts.tm_hour, parts.tm_min);
+    // HOME Menu's battery, 25 by 13, with the clock ending 7 px before it.
+    constexpr float FillMargin = 3; // from the case's edge
+    const Rect battery = {371, 3, 25, 13};
+    const float clockRight = battery.x - 7;
+    // The clock shares the bar's line and size like the pill and the card's
+    // free space, so the three sit on one baseline.
     const float clockWidth = textWidth(clock, BarScale);
-    drawCentered(clock, {364 - clockWidth, barLine.y, clockWidth, barLine.h},
+    drawCentered(clock, {clockRight - clockWidth, barLine.y, clockWidth,
+                         barLine.h},
                  BarScale, color::rgb(0x323232));
 
     // The SD card's free space, on every screen. It sits by the connection
@@ -1898,7 +1938,7 @@ void drawStatusBar()
         // On the bar's own line and size: shortBytes keeps "SD 76.8 GiB" to
         // the gap the clock leaves on any card.
         const float left = pill.x + pill.w + 6;
-        const float clockLeft = 364 - clockWidth;
+        const float clockLeft = clockRight - clockWidth;
         drawFitted("SD " +
                        units::shortBytes(static_cast<uint64_t>(status.sdFree)),
                    left, barY, BarScale,
@@ -1906,15 +1946,59 @@ void drawStatusBar()
                    clockLeft - 8 - left);
     }
 
-    // Battery, four cells.
-    const Rect battery = {371, 3, 24, 13};
-    fillRound(battery, 2.5f, color::rgb(0x222222));
-    fillRound(battery.inset(1.5f), 1.5f, color::rgb(0xFFFFFF));
+    // The battery as HOME Menu draws it, a dark case white inside, with its
+    // cells made one bar that fills as far as the percentage, and the
+    // percentage over it (issue #54): numbers split by the cells' gaps could
+    // not be read at this size. Blue, orange while charging and red at 10%
+    // or less, as the power light turns red. Without the MCU's percentage
+    // the bar follows PTM's 0-5 level and no number shows.
+    // On whole pixels: a 2 px case and a 1 px gap round the bar on every
+    // side. A 1.5 px inset split its half pixel unevenly between edges.
+    fillRound(battery, 3, color::rgb(0x222222));
+    fillRound(battery.inset(2), 1, color::rgb(0xFFFFFF));
     rect(battery.x + battery.w, battery.y + 4, 2, 5, color::rgb(0x222222));
-    const int cells = std::max(1, std::min(4, (status.battery * 4 + 4) / 5));
-    for (int cell = 0; cell < cells; ++cell) {
-        rect(battery.x + 3 + cell * 4.6f, battery.y + 3, 3.8f, 7,
-             status.charging ? color::rgb(0xFFA656) : color::rgb(0x4489DD));
+    const bool known = status.percent >= 0;
+    const float level = known ? status.percent / 100.0f : status.battery / 5.0f;
+    const bool low = known ? status.percent <= 10 : status.battery <= 1;
+    const u32 fill = status.charging ? color::rgb(0xFFA656)
+                     : low           ? color::Bad
+                                     : color::rgb(0x4489DD);
+    const float room = battery.w - 2 * FillMargin;
+    float filled = std::round(room * std::max(0.0f, std::min(1.0f, level)));
+    if (level > 0) {
+        filled = std::max(filled, 2.0f); // a sliver, not nothing
+    }
+    const Rect bar = {battery.x + FillMargin, battery.y + 3, filled, 7};
+    if (filled > 0) {
+        rect(bar.x, bar.y, bar.w, bar.h, fill);
+    }
+    if (!known) {
+        return;
+    }
+    // The number in 3 by 5 pixel digits: the system font drawn this small
+    // came out as blots on the console, taller than the bar. White when it
+    // sits wholly on a blue or red bar, dark otherwise, which also reads on
+    // blue and orange: a digit split between the two read as another.
+    static constexpr uint8_t Digits[10][5] = {
+        {7, 5, 5, 5, 7}, {2, 6, 2, 2, 7}, {7, 1, 7, 4, 7}, {7, 1, 7, 1, 7},
+        {5, 5, 7, 1, 1}, {7, 4, 7, 1, 7}, {7, 4, 7, 5, 7}, {7, 1, 1, 1, 1},
+        {7, 5, 7, 5, 7}, {7, 5, 7, 1, 7}};
+    const std::string number = std::to_string(status.percent);
+    const float numberWidth = 4.0f * number.size() - 1;
+    float x = bar.x + (room - numberWidth) / 2; // whole: both are odd
+    const float top = bar.y + 1;
+    const bool onBar = !status.charging && x + numberWidth <= bar.x + filled;
+    const u32 ink = onBar ? color::rgb(0xFFFFFF) : color::rgb(0x323232);
+    for (const char digit : number) {
+        const uint8_t *rows = Digits[digit - '0'];
+        for (int row = 0; row < 5; ++row) {
+            for (int column = 0; column < 3; ++column) {
+                if ((rows[row] >> (2 - column) & 1) != 0) {
+                    rect(x + column, top + row, 1, 1, ink);
+                }
+            }
+        }
+        x += 4;
     }
 }
 
@@ -2070,11 +2154,11 @@ constexpr float WideTabWidth = 150;
 constexpr float KeyScale = 0.36f;
 constexpr float GlyphScale = 0.56f;
 
-// The system font's own A, B, X or Y button (U+E000 to U+E003) as UTF-8,
-// or "" for other keys and for fonts without them, such as Azahar's.
+// The system font's own A, B, X, Y, L or R button (U+E000 to U+E005) as
+// UTF-8, or "" for other keys and for fonts without them, such as Azahar's.
 std::string buttonGlyph(const std::string &key)
 {
-    static const char Keys[] = "ABXY";
+    static const char Keys[] = "ABXYLR";
     if (key.size() != 1) {
         return "";
     }
@@ -2231,7 +2315,12 @@ void drawShoulderKeys(const ShoulderKey &left, const ShoulderKey &right)
     const float top = TopPanel.y + TopPanel.h;
     const float height = ScreenHeight - top;
     const float radius = height / 2;
-    constexpr float Cap = 11;
+    // The key as HOME Menu shows L and R: the system font's own L and R,
+    // or where the font has none (Azahar) the button's outline with its
+    // letter; either sits on a white key while the button is held.
+    constexpr float CapWidth = 13;
+    constexpr float CapHeight = 11;
+    constexpr float CapRadius = 3;
     constexpr float IconSize = 11;
     // The console's system font stands taller than Azahar's at one scale,
     // so the words and the cap's letter are sized to fit, not fixed.
@@ -2239,19 +2328,53 @@ void drawShoulderKeys(const ShoulderKey &left, const ShoulderKey &right)
         return scale * std::min(1.0f, room / lineHeight(scale));
     };
     const float labelScale = fit(type::Tiny, height - 1);
-    const float letterScale = fit(0.3f, Cap - 1);
+    const float letterScale = fit(0.3f, CapHeight - 1);
     constexpr float Gap = 4;
     constexpr float Outer = 5; // from the screen's edge to the cap
     constexpr float Inner = 9; // clear of the rounded corner
     const float middle = top + 1 + (height - 1) / 2;
-    const auto drawCap = [&](const char *letter, float x) {
-        fillRound({x, middle - Cap / 2, Cap, Cap}, Cap / 2, color::rgb(0xFFFFFF));
+    // Sized as the nav tabs' glyphs are for their 16 px caps, scaled to the
+    // strip's 11.
+    const float glyphScale = GlyphScale * CapHeight / 16;
+    const auto capWidth = [&](const char *letter) {
+        const std::string glyph = buttonGlyph(letter);
+        return glyph.empty() ? CapWidth : textWidth(glyph, glyphScale);
+    };
+    const auto drawCap = [&](const char *letter, u32 key, float x) {
+        const bool held = (heldKeys & key) != 0;
+        const std::string glyph = buttonGlyph(letter);
+        if (!glyph.empty()) {
+            const float width = textWidth(glyph, glyphScale);
+            if (held) {
+                // A little larger than the glyph's ink, so it frames it
+                // whatever the glyph's own margins are.
+                const fontGlyphPos_s ink = glyphPos(0xE004 + (letter[0] == 'R'));
+                const float k = fontScale * glyphScale * TextBoost;
+                const float inkWidth = ink.width * k;
+                fillRound({std::round(x + ink.xOffset * k - 2), top + 2,
+                           std::round(inkWidth + 4), height - 3},
+                          CapRadius, color::rgb(0xFFFFFF));
+            }
+            drawText(glyph, x,
+                     std::round(middle - lineHeight(glyphScale) / 2 + 1),
+                     glyphScale,
+                     held ? color::rgb(0x6C6C6C) : color::rgb(0xFFFFFF));
+            return x + width + Gap;
+        }
+        // Whole pixels, so the one-pixel outline stays sharp.
+        const Rect cap = {x, std::round(middle - CapHeight / 2), CapWidth,
+                          CapHeight};
+        if (held) {
+            fillRound(cap, CapRadius, color::rgb(0xFFFFFF));
+        } else {
+            strokeRound(cap, CapRadius, 1, color::rgb(0xFFFFFF));
+        }
         drawText(letter,
-                 std::round(x + (Cap - textWidth(letter, letterScale)) / 2 +
+                 std::round(x + (CapWidth - textWidth(letter, letterScale)) / 2 +
                             inkOffset(letter, letterScale)),
-                 std::round(middle - lineHeight(letterScale) / 2 + 1),
-                 letterScale, color::rgb(0x6C6C6C));
-        return x + Cap + Gap;
+                 std::round(cap.y + (CapHeight - lineHeight(letterScale)) / 2 + 1),
+                 letterScale, held ? color::rgb(0x6C6C6C) : color::rgb(0xFFFFFF));
+        return x + CapWidth + Gap;
     };
     const auto drawIconPart = [&](const ShoulderKey &key, float x) {
         if (key.icon == Icon::None) {
@@ -2268,11 +2391,12 @@ void drawShoulderKeys(const ShoulderKey &left, const ShoulderKey &right)
                  labelScale, color::rgb(0xFFFFFF));
         return x + textWidth(key.label, labelScale) + Gap;
     };
-    const auto draw = [&](const ShoulderKey &key, const char *letter, bool onLeft) {
+    const auto draw = [&](const ShoulderKey &key, const char *letter, u32 button,
+                          bool onLeft) {
         if (key.label.empty() && key.icon == Icon::None) {
             return;
         }
-        float content = Cap;
+        float content = capWidth(letter);
         if (key.icon != Icon::None) {
             content += Gap + IconSize;
         }
@@ -2292,13 +2416,13 @@ void drawShoulderKeys(const ShoulderKey &left, const ShoulderKey &right)
         fillShape({area.x, area.y + 1, area.w, area.h - 1}, radius, corners, body, 4);
         // The cap is outermost, nearest the button.
         if (onLeft) {
-            drawLabel(key, drawIconPart(key, drawCap(letter, area.x + Outer)));
+            drawLabel(key, drawIconPart(key, drawCap(letter, button, area.x + Outer)));
         } else {
-            drawCap(letter, drawIconPart(key, drawLabel(key, area.x + Inner)));
+            drawCap(letter, button, drawIconPart(key, drawLabel(key, area.x + Inner)));
         }
     };
-    draw(left, "L", true);
-    draw(right, "R", false);
+    draw(left, "L", KEY_L, true);
+    draw(right, "R", KEY_R, false);
 }
 
 float drawTag(float x, float y, const std::string &label, u32 fill)
@@ -2633,6 +2757,16 @@ int choose(const Dialog &dialog)
         dialog.buttons.empty() ? std::vector<std::string>{"OK"}
                                : dialog.buttons;
     const int count = static_cast<int>(labels.size());
+    // For the LED while the lid is closed: a choice is a question waiting,
+    // and a lone OK closes a result, which says how it went by its tone.
+    std::optional<led::Asking> asking;
+    if (count > 1) {
+        asking.emplace();
+    } else if (dialog.tone == Tone::Success) {
+        led::finished(true);
+    } else if (dialog.tone == Tone::Error || dialog.tone == Tone::Warning) {
+        led::finished(false);
+    }
     // A dangerous choice between two gets the system's red button, with
     // the other choice on a dark strip under it.
     const bool redLayout = dialog.dangerous >= 0 && count == 2;
@@ -2788,6 +2922,24 @@ void message(const std::string &title, const std::string &text, Tone tone,
 
 namespace {
 
+// An option sheet's button: its icon over a short label, which gets a little
+// narrower before it scrolls. A dimmed one keeps its place, drawn faded.
+void drawToolButton(const Rect &area, const std::string &label, Icon icon,
+                    u32 iconColor, bool enabled, u32 labelColor, bool pressed)
+{
+    drawButtonBody(area, 8, enabled ? Style::Normal : Style::Disabled, pressed);
+    const u32 faded = color::rgb(0xCFC48A);
+    constexpr float IconSize = 22;
+    constexpr float Scale = 0.44f;
+    const float block = IconSize + 1 + lineHeight(Scale);
+    const float top = area.y + (area.h - block) / 2 + (pressed ? 1 : 0);
+    drawIcon(icon, area.x + (area.w - IconSize) / 2, top, IconSize,
+             enabled ? iconColor : faded);
+    drawMarquee(label, area.x + area.w / 2, top + IconSize + 1, Scale,
+                !enabled ? faded : labelColor != 0 ? labelColor : color::InkButton,
+                area.w - 8, C2D_AlignCenter);
+}
+
 // The focusable things on a screen: controls, then the left and right tab.
 struct Target {
     Rect rect;
@@ -2877,7 +3029,17 @@ ScreenResult runScreen(const ScreenSpec &spec, int &focus)
     const auto build = [&](int keep) {
         targets.clear();
         for (size_t index = 0; index < spec.controls.size(); ++index) {
-            if (spec.controls[index].enabled) {
+            if (spec.controls[index].enabled && !spec.controls[index].touchOnly) {
+                targets.push_back({spec.controls[index].rect,
+                                   static_cast<int>(index), false});
+            }
+        }
+        // The ring's controls come first, at the same index in targets as
+        // in controls; touch-only ones follow, like the tabs.
+        controls = targets;
+        controlCount = static_cast<int>(controls.size());
+        for (size_t index = 0; index < spec.controls.size(); ++index) {
+            if (spec.controls[index].enabled && spec.controls[index].touchOnly) {
                 targets.push_back({spec.controls[index].rect,
                                    static_cast<int>(index), false});
             }
@@ -2894,13 +3056,6 @@ ScreenResult runScreen(const ScreenSpec &spec, int &focus)
                      ScreenAction, true});
             }
         }
-        controls.clear();
-        for (const Target &target : targets) {
-            if (!target.tab) {
-                controls.push_back(target);
-            }
-        }
-        controlCount = static_cast<int>(controls.size());
         current = controlCount > 0 ? 0 : -1;
         for (int index = 0; index < controlCount; ++index) {
             if (controls[index].choice == keep) {
@@ -2999,9 +3154,16 @@ ScreenResult runScreen(const ScreenSpec &spec, int &focus)
             }
             const Control &control = spec.controls[target.choice];
             const bool down = showPressed == static_cast<int>(index);
+            if (control.touchOnly) {
+                continue; // drawBottom drew it
+            }
             if (control.tile) {
                 drawTile(control.rect, control.label, control.icon,
                          control.iconColor, down);
+            } else if (control.tool) {
+                drawToolButton(control.rect, control.label, control.icon,
+                               control.iconColor, true, control.labelColor,
+                               down);
             } else {
                 drawButton(control.rect, control.label, control.style,
                            control.scale, control.icon, control.iconColor,
@@ -3010,7 +3172,13 @@ ScreenResult runScreen(const ScreenSpec &spec, int &focus)
         }
         for (size_t index = 0; index < spec.controls.size(); ++index) {
             const Control &control = spec.controls[index];
-            if (!control.enabled) {
+            if (control.enabled || control.touchOnly) {
+                continue;
+            }
+            if (control.tool) {
+                drawToolButton(control.rect, control.label, control.icon,
+                               control.iconColor, false, 0, false);
+            } else {
                 drawButton(control.rect, control.label, Style::Disabled,
                            control.scale);
             }
@@ -3031,14 +3199,14 @@ ScreenResult runScreen(const ScreenSpec &spec, int &focus)
         }
         if (current >= 0) {
             const Control &control = spec.controls[controls[current].choice];
-            drawFocus(control.rect, control.tile ? 10
-                                    : control.rect.h >= 34 ? 9
-                                                           : 8);
+            drawFocus(control.rect, control.tile                       ? 10
+                                    : !control.tool && control.rect.h >= 34 ? 9
+                                                                          : 8);
         }
         // Badges sit on the top right corner, as the HOME Menu marks new
         // icons, over the focus ring so it never hides them.
         for (const Control &control : spec.controls) {
-            if (control.badge.empty()) {
+            if (control.badge.empty() || !control.enabled) {
                 continue;
             }
             const Rect &area = control.rect;
@@ -3078,6 +3246,11 @@ int menu(const std::vector<MenuItem> &items,
             Control control;
             control.rect = {26, top + index * pitch, 268, 38};
             control.label = items[index].label;
+            control.icon = items[index].icon;
+            control.iconColor = items[index].iconColor;
+            control.scale = items[index].icon == Icon::None
+                                ? type::Button
+                                : type::Body + 0.04f;
             control.enabled = items[index].enabled;
             control.labelColor = items[index].danger ? color::Bad : 0;
             spec.controls.push_back(control);
@@ -3093,6 +3266,8 @@ int menu(const std::vector<MenuItem> &items,
             control.rect = {index % 2 == 0 ? 16.0f : 164.0f,
                             top + (index / 2) * pitch, 140, height};
             control.label = items[index].label;
+            control.icon = items[index].icon;
+            control.iconColor = items[index].iconColor;
             control.scale = type::Small + 0.06f;
             control.enabled = items[index].enabled;
             control.labelColor = items[index].danger ? color::Bad : 0;
@@ -3113,6 +3288,175 @@ int menu(const std::vector<MenuItem> &items,
     };
     const ScreenResult result = runScreen(spec, focus);
     return result.choice >= 0 ? result.choice : -1;
+}
+
+namespace {
+
+// Where a sheet's two segments sit, and their L and R caps.
+constexpr Rect SegmentTrack = {8, 6, 304, 28};
+
+Rect segmentRect(int page)
+{
+    return {SegmentTrack.x + 24 + page * 130.0f, SegmentTrack.y + 3, 126,
+            SegmentTrack.h - 6};
+}
+
+void drawSegments(const std::vector<SheetPage> &pages, int shown)
+{
+    drawRecess(SegmentTrack);
+    const u32 capColor = color::InkSoft;
+    const Rect line = {0, SegmentTrack.y, 0, SegmentTrack.h};
+    // Each cap centred in the 24 px at its end of the track.
+    for (const char *key : {"L", "R"}) {
+        const float width = keyCapWidth(key) - (buttonGlyph(key).empty() ? 5 : 4);
+        const float end = key[0] == 'L' ? SegmentTrack.x
+                                        : SegmentTrack.x + SegmentTrack.w - 24;
+        drawKeyCap(key, end + (24 - width) / 2, line, capColor,
+                   color::rgb(0xFFFFFF));
+    }
+    for (int page = 0; page < 2; ++page) {
+        const Rect area = segmentRect(page);
+        const bool on = page == shown;
+        if (on) {
+            drawButtonBody(area, 6, Style::Normal, false);
+        }
+        const SheetPage &each = pages[page];
+        const u32 ink = on ? color::InkButton : color::InkSoft;
+        constexpr float IconSize = 16;
+        constexpr float Scale = 0.5f;
+        const float room = area.w - 16 - IconSize - 4;
+        const float width = IconSize + 4 + std::min(room, textWidth(each.name, Scale));
+        const float x = area.x + (area.w - width) / 2;
+        drawIcon(each.icon, x, area.y + (area.h - IconSize) / 2, IconSize,
+                 on ? each.iconColor : withAlpha(each.iconColor, 0.6f));
+        drawMarquee(each.name, x + IconSize + 4,
+                    area.y + (area.h - lineHeight(Scale)) / 2 + 1, Scale, ink, room);
+    }
+}
+
+} // namespace
+
+SheetResult runSheet(const std::vector<SheetPage> &pages, int page)
+{
+    SheetResult result;
+    if (pages.empty()) {
+        return result;
+    }
+    const bool segmented = pages.size() > 1;
+    page = std::max(0, std::min(page, segmented ? 1 : 0));
+    // Each page remembers where the ring was, for coming back to it.
+    std::vector<int> focus(pages.size(), -1);
+    constexpr float LeadHeight = 36;
+    constexpr float ToolHeight = 46;
+    constexpr float Gap = 12;
+    constexpr int SegmentChoice = -100; // ids[] for a segment: this - page
+    while (keepRunning()) {
+        const SheetPage &shown = pages[page];
+        ScreenSpec spec;
+        spec.back = "Back";
+        std::vector<int> ids;
+        const auto add = [&](const Control &control, int id) {
+            spec.controls.push_back(control);
+            ids.push_back(id);
+        };
+        const size_t leads = std::min<size_t>(2, shown.lead.size());
+        const size_t rows = std::min<size_t>(2, shown.rows.size());
+        const float top = segmented ? SegmentTrack.y + SegmentTrack.h : 0;
+        const float block = (leads > 0 ? LeadHeight + (rows > 0 ? Gap : 0) : 0) +
+                            rows * ToolHeight + (rows > 1 ? Gap : 0);
+        float y = top + std::max(6.0f, (204 - top - block) / 2);
+        const auto control = [](const Option &option, const Rect &rect) {
+            Control made;
+            made.rect = rect;
+            made.label = option.label;
+            made.icon = option.icon;
+            made.iconColor = option.iconColor;
+            made.enabled = option.enabled;
+            made.labelColor = option.danger ? color::Bad : 0;
+            made.badge = option.badge;
+            return made;
+        };
+        // Two lead buttons share the row by how long their labels are, so
+        // "Install and Delete" fits beside "Install" without scrolling: the
+        // spare room is split, or when there is none the shorter keeps just
+        // what it needs and the longer takes the rest.
+        const float leadScale = leads == 1 ? type::Body : type::Small;
+        float widths[2] = {304, 148};
+        if (leads == 2) {
+            float wanted[2];
+            for (size_t index = 0; index < 2; ++index) {
+                wanted[index] = textWidth(shown.lead[index].label, leadScale) +
+                                (shown.lead[index].icon == Icon::None ? 18 : 44);
+            }
+            const float spare = 304 - 8 - wanted[0] - wanted[1];
+            const int shorter = wanted[0] <= wanted[1] ? 0 : 1;
+            for (size_t index = 0; index < 2; ++index) {
+                widths[index] = spare >= 0 ? wanted[index] + spare / 2 : 148;
+            }
+            if (spare < 0 && wanted[shorter] < 148) {
+                widths[shorter] = wanted[shorter];
+                widths[1 - shorter] = 296 - wanted[shorter];
+            }
+        }
+        float x = 8;
+        for (size_t index = 0; index < leads; ++index) {
+            Control made = control(shown.lead[index], {x, y, widths[index], LeadHeight});
+            made.scale = leadScale;
+            add(made, shown.lead[index].id);
+            x += widths[index] + 8;
+        }
+        if (leads > 0) {
+            y += LeadHeight + Gap;
+        }
+        for (size_t row = 0; row < rows; ++row) {
+            const std::vector<Option> &options = shown.rows[row];
+            const float count = static_cast<float>(std::max<size_t>(1, options.size()));
+            const float width = (304 - (count - 1) * 8) / count;
+            for (size_t index = 0; index < options.size(); ++index) {
+                Control made = control(options[index],
+                                       {8 + index * (width + 8), y, width, ToolHeight});
+                made.tool = true;
+                add(made, options[index].id);
+            }
+            y += ToolHeight + Gap;
+        }
+        if (segmented) {
+            for (int other = 0; other < 2; ++other) {
+                Control segment;
+                segment.rect = segmentRect(other);
+                segment.touchOnly = true;
+                segment.enabled = other != page;
+                add(segment, SegmentChoice - other);
+            }
+            spec.extraKeys = KEY_L | KEY_R;
+            spec.drawBottom = [&]() { drawSegments(pages, page); };
+        }
+        spec.drawTop = shown.drawTop;
+        int at = focus[page];
+        if (at < 0) {
+            for (size_t index = 0; index < spec.controls.size(); ++index) {
+                if (spec.controls[index].enabled && !spec.controls[index].touchOnly) {
+                    at = static_cast<int>(index);
+                    break;
+                }
+            }
+        }
+        const ScreenResult chosen = runScreen(spec, at);
+        focus[page] = at;
+        if (chosen.choice == ScreenKey) {
+            page = (chosen.key & KEY_L) != 0 ? 0 : 1;
+            continue;
+        }
+        if (chosen.choice >= 0 && ids[chosen.choice] <= SegmentChoice) {
+            page = SegmentChoice - ids[chosen.choice];
+            continue;
+        }
+        result.page = page;
+        result.id = chosen.choice >= 0 ? ids[chosen.choice] : -1;
+        return result;
+    }
+    result.page = page;
+    return result;
 }
 
 int chooseOption(const std::string &title,
@@ -3425,17 +3769,38 @@ ListResult runListQuietly(const ListSpec &spec, int &cursor, float *offset)
         if (count > 0) {
             const int pageRows = std::max(1, static_cast<int>(viewport / Pitch) - 1);
             int target = cursor;
-            if (input.repeat & KEY_UP) {
-                target = cursor > 0 ? cursor - 1 : count - 1;
-            }
-            if (input.repeat & KEY_DOWN) {
-                target = cursor + 1 < count ? cursor + 1 : 0;
-            }
-            if (input.repeat & pageUpKeys) {
-                target = std::max(0, cursor - pageRows);
-            }
-            if (input.repeat & pageDownKeys) {
-                target = std::min(count - 1, cursor + pageRows);
+            // Rows dragged or flicked away from the highlight keep it out of
+            // view; then the first press takes a row in view instead of
+            // going back to it (issue #50): moving down, the top one, and
+            // moving up, the bottom one.
+            const float top = scroller.offset();
+            const bool away = cursor * Pitch >= top + viewport ||
+                              cursor * Pitch + RowHeight <= top;
+            const int firstShown = std::min(
+                count - 1, static_cast<int>(std::ceil(top / Pitch)));
+            const int lastShown = std::max(
+                firstShown,
+                std::min(count - 1,
+                         static_cast<int>((top + viewport) / Pitch) - 1));
+            const u32 upward = KEY_UP | pageUpKeys;
+            const u32 downward = KEY_DOWN | pageDownKeys;
+            if (away && (input.repeat & upward)) {
+                target = lastShown;
+            } else if (away && (input.repeat & downward)) {
+                target = firstShown;
+            } else {
+                if (input.repeat & KEY_UP) {
+                    target = cursor > 0 ? cursor - 1 : count - 1;
+                }
+                if (input.repeat & KEY_DOWN) {
+                    target = cursor + 1 < count ? cursor + 1 : 0;
+                }
+                if (input.repeat & pageUpKeys) {
+                    target = std::max(0, cursor - pageRows);
+                }
+                if (input.repeat & pageDownKeys) {
+                    target = std::min(count - 1, cursor + pageRows);
+                }
             }
             if (target != cursor) {
                 cursor = target;
@@ -3513,6 +3878,10 @@ ListResult runListQuietly(const ListSpec &spec, int &cursor, float *offset)
                 scroller.tapPoint.px < rowLeft + 31) {
                 cursor = row;
                 return {spec.iconTapKey, cursor};
+            }
+            if (row >= 0 && spec.tapKey != 0) {
+                cursor = row;
+                return {spec.tapKey, cursor};
             }
             if (row >= 0 && row != cursor) {
                 // The first tap only highlights; the next one opens.

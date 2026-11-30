@@ -63,9 +63,18 @@ and (on New 3DS) CPU speed.
     file.
 14. Close the lid during a download: the screens go dark within a quarter
     second and the download keeps going. Open it: the screens light again.
-    Close it once more and wait past the end: the console sleeps about 30 s
-    after the download ends (log.txt: lid.closed, lid.opened, lid.sleep).
-    Run a queue of three with the lid closed: all three finish.
+    Close it once more and wait past the end: the console stays awake and
+    on Wi-Fi for as long as 3dsDL is open, screens dark (log.txt:
+    lid.closed working=yes network=yes, lid.opened); closing 3dsDL lets it
+    sleep. Run a queue of three with the lid closed: all three finish.
+14a. The notification LED, lid closed (#34): a download breathes blue; when
+    it finishes it pulses green twice every few seconds, and a failed one
+    (a dead link) blinks red three times instead; a queue with one bad link
+    ends red. A question on the console (Receive's Allow, Install from the
+    page) blinks amber. Opening the lid turns it off; a SpotPass or
+    StreetPass light from before is not cleared until 3dsDL has something to
+    show, and pressing HOME or closing 3dsDL clears 3dsDL's. The CIA build
+    can drive it (mcu::HWC in the RSF), and so can the .3dsx.
 15. Use `drop_at` on the fixture server with a file under 1 MiB, which uses
     one connection: the failure says the connection dropped and RETRY
     continues from the partial size ("Continuing from…"). With a larger file
@@ -144,7 +153,9 @@ installed, and a game older than the installed version.
     restarts into it, and log.txt has install.replace from and to. The same
     version asks Reinstall. If the console refuses, 3dsDL stays as it was
     and says why. An older version of another app asks first, keeps its save
-    as a "Before Reinstall" backup, and installs.
+    as a "Before Reinstall" backup, and installs. (0.9.0 failed this on a
+    New 3DS XL on 2026-11-09: 0xD8A08012 after removing itself, as removing
+    a title also deleted the import waiting to be committed.)
 33. An update and a DLC install over their game, and LAUNCH opens the game.
 34. An install has no Cancel, B does nothing and HOME is held back until it
     ends. Stopping one used to leave the SD card unreadable until a restart
@@ -194,6 +205,12 @@ with a few hundred files.
     A opens the folder, and lands on the `.3dsx` in its folder. Stars
     survive a restart, follow a rename and a cut and paste, and go with a
     delete.
+44b. Those corners draw L and R as outlines, as HOME Menu does, legible in
+    the console's font, and a cap fills while its button is held (#26).
+44c. Install All CIAs, or Install on a selection, with a damaged CIA among
+    good ones installs the rest without stopping, then one summary names
+    each one not installed with why (#37). SELECT and a tap on an icon
+    select rows, and Options says Select, Deselect and Select All (#32).
 
 ### Software updates and Titles
 
@@ -201,6 +218,8 @@ with a few hundred files.
     notification on Home and the New badges. Settings, Updates installs the
     new CIA over itself and restarts into it; with the .3dsx it replaces the
     file and closes, and the Homebrew Launcher starts the new version.
+45a. What's New draws bold words and headings in bold with list items apart,
+    and the D-pad eases three lines a press and glides while held (#25).
 46. Titles lists every installed game, update and DLC with the right icon,
     name, version and size, including DSiWare in the system memory, and no
     system titles. The CIA build can read every icon (FS access rights).
@@ -216,6 +235,10 @@ with a few hundred files.
     will not export, is named (installed once, a Checkpoint folder or its
     CIA on the card) and asked about with Delete Anyway / Keep; Keep leaves
     it, Delete Anyway logs it in tickets/deleted/log.txt.
+50a. With about 20 leftover homebrew CIA tickets (#38), Delete Unused
+    Tickets reaches Delete Anyway / Keep within seconds, and log.txt has a
+    tickets.personal line with its ms. B stops "Looking at the tickets..."
+    and keeps them, and HOME, Close works while it runs.
 51. Interrupt a CIA install (cancel it, or pull the power in a test), then
     Clean Up shows an unfinished install; Remove Unfinished Installs clears
     it and the CIA installs again.
@@ -240,15 +263,20 @@ with a few hundred files.
 58. SHA-256 of a downloaded 3dsDL.cia next to 3dsDL.sha256 says it matches.
 58a. Files on the Receive page: the console asks Allow or Don't Allow for
     the phone; Don't Allow keeps the page waiting until Receive reopens.
+58a2. Always Allow for a computer's browser (issue #28): leave Receive and
+    come back, and the page lists folders without a question, from a new
+    address too. Another browser on the same computer is still asked.
+    Settings > Other Settings > Forget Allowed Devices shows its count, and
+    after Forget the page is asked about again.
 58b. Upload a CIA of 1 GiB or more from a phone and from a computer: the
     top screen and its row show progress, the console does not sleep with the lid
     closed, and the file's SHA-256 matches. Note the speed.
 58b2. Upload a folder of a few thousand small files from a computer and close
     the lid partway (issue #13): every file arrives, as one row for the
-    folder, the screens light when
-    the lid opens, and with the lid left closed the console sleeps about
-    30 s after the last file. Leave the page open and idle with the lid
-    closed: the console still sleeps (the status poll does not count).
+    folder, and the screens light when the lid opens. Leave Receive open
+    and idle with the lid closed for a few minutes: the screens stay dark,
+    the page still lists folders and takes an upload, and log.txt has
+    lid.closed working=yes network=yes. Leaving Receive lets it sleep.
 58c. With Offer to Install ticked, uploading two CIAs asks once on the
     console and installs both.
 58d. Download, rename, move, delete and edit a text file from the page, and

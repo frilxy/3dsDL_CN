@@ -378,9 +378,21 @@ std::string webPathOf(const FileSharing &sharing, const std::string &local)
     return web.empty() ? "/" : web;
 }
 
-// The sidebar's folders and the favourites that are there now.
+// The sidebar's folders and the favourites that are there now. Answers a
+// star too, so the page shows the list it made.
 void sendPlaces(int client, const FileSharing &sharing)
 {
+    std::vector<Place> starred;
+    for (std::string path :
+         sharing.favorites ? sharing.favorites() : std::vector<std::string>()) {
+        if (path == sharing.root + "/") {
+            continue;
+        }
+        while (path.size() > 1 && path.back() == '/') {
+            path.pop_back();
+        }
+        starred.push_back({fileops::name(path), path});
+    }
     const auto list = [&](const std::vector<Place> &places) {
         std::string json;
         for (const Place &place : places) {
@@ -397,7 +409,7 @@ void sendPlaces(int client, const FileSharing &sharing)
         return "[" + json + "]";
     };
     sendJson(client, "{\"places\":" + list(sharing.places) +
-                         ",\"favorites\":" + list(sharing.favorites) + "}");
+                         ",\"favorites\":" + list(starred) + "}");
 }
 
 // Moves or copies the entry at local to destination. A name already taken
@@ -752,21 +764,31 @@ const char *accessName(Access access)
 
 // What the console is doing. Anyone may ask, so the links page can follow
 // along too; only an allowed device hears the details, which can name files.
-void sendStatus(int client, const FileSharing &sharing, const std::string &from)
+void sendStatus(int client, const FileSharing &sharing, const std::string &from,
+                const remote::HttpRequest &request)
 {
+    const std::string key = remote::deviceKey(request);
     const Access access = sharing.root.empty() ? Access::Unknown
-                          : sharing.access     ? sharing.access(from, "", false)
-                                               : Access::Allowed;
+                          : sharing.access ? sharing.access(from, "", key, false)
+                                           : Access::Allowed;
+    // The page polls this, so the browser just always allowed learns its key
+    // here.
+    const std::string give =
+        access == Access::Allowed && sharing.keyFor ? sharing.keyFor(from) : "";
+    const std::string headers =
+        give.empty() || give == key ? "" : remote::deviceKeyHeader(give);
     const ConsoleStatus status = sharing.status ? sharing.status() : ConsoleStatus();
     const bool allowed = access == Access::Allowed || status.open;
-    sendJson(client, "{\"you\":" + remote::jsonString(from) +
+    sendAll(client, remote::httpResponse(200, "application/json",
+                         "{\"you\":" + remote::jsonString(from) +
                          ",\"access\":\"" + accessName(access) +
                          "\",\"files\":" + (sharing.root.empty() ? "false" : "true") +
                          ",\"state\":" + remote::jsonString(status.state) +
                          ",\"text\":" + remote::jsonString(allowed ? status.text : "") +
                          ",\"result\":" + remote::jsonString(allowed ? status.result : "") +
                          ",\"resultOk\":" + (status.resultOk ? "true" : "false") +
-                         ",\"resultSeq\":" + std::to_string(status.resultSeq) + "}");
+                         ",\"resultSeq\":" + std::to_string(status.resultSeq) + "}",
+                         headers));
 }
 
 void sendFile(int client, const FileSharing &sharing, const std::string &from,
@@ -1030,7 +1052,7 @@ bool serveApi(int client, const FileSharing &sharing, const std::string &from,
         return false;
     }
     if (request.path == "/api/status" && request.method == "GET") {
-        sendStatus(client, sharing, from);
+        sendStatus(client, sharing, from, request);
         return false;
     }
     if (sharing.root.empty()) {
@@ -1039,7 +1061,8 @@ bool serveApi(int client, const FileSharing &sharing, const std::string &from,
     }
     const std::string device = deviceOf(request);
     const Access access =
-        sharing.access ? sharing.access(from, device, true) : Access::Allowed;
+        sharing.access ? sharing.access(from, device, remote::deviceKey(request), true)
+                       : Access::Allowed;
     if (access != Access::Allowed) {
         const bool pending = access == Access::Pending;
         sendAll(client,
@@ -1176,6 +1199,24 @@ bool serveApi(int client, const FileSharing &sharing, const std::string &from,
             sendJson(client, "{}");
         } else {
             sendAll(client, remote::jsonError(500, result.message));
+        }
+        return false;
+    }
+    if (route == "/api/favorite") {
+        if (!mapped(remote::formValue(form, "path"), local)) {
+            return false;
+        }
+        if (!sharing.star) {
+            sendAll(client, remote::jsonError(404, "There is nothing here."));
+        } else if (isRoot(sharing, local)) {
+            sendAll(client, remote::jsonError(400, "The SD card itself cannot be a favourite."));
+        } else if (!fileops::exists(local)) {
+            sendAll(client, remote::jsonError(404, fileops::name(local) + " is not there any more."));
+        } else {
+            // Folders end in '/', as Files names them.
+            sharing.star(fileops::isFolder(local) ? local + "/" : local,
+                         remote::formValue(form, "on") == "1");
+            sendPlaces(client, sharing);
         }
         return false;
     }

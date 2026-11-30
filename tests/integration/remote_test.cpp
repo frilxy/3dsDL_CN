@@ -1,5 +1,6 @@
 #include "../check.hpp"
 
+#include "favorites.hpp"
 #include "file_ops.hpp"
 #include "fs_util.hpp"
 #include "remote_server.hpp"
@@ -314,8 +315,14 @@ struct TempRoot {
     std::string path;
     TempRoot()
     {
-        char pattern[] = "/tmp/3dsdl-files-XXXXXX";
-        path = mkdtemp(pattern);
+        // In TMPDIR, which ignores case as FAT does (CI mounts one).
+        const char *base = std::getenv("TMPDIR");
+        std::string pattern = base != nullptr ? base : "/tmp";
+        if (pattern.back() != '/') {
+            pattern += '/';
+        }
+        pattern += "3dsdl-files-XXXXXX";
+        path = mkdtemp(&pattern[0]);
     }
     ~TempRoot()
     {
@@ -483,7 +490,9 @@ TEST("remote server: copies and moves ask before taking a name, and folders merg
     net::FileSharing sharing;
     sharing.root = root.path;
     sharing.places = {{"Downloads", root.path + "/a"}, {"gone", root.path + "/gone"}};
-    sharing.favorites = {{"x.txt", root.path + "/b/x.txt"}};
+    sharing.favorites = [&root]() {
+        return std::vector<std::string>{root.path + "/b/x.txt", root.path + "/gone/"};
+    };
     net::Receiver receiver;
     std::string error;
     CHECK(receiver.open(0, 0, 0, error));
@@ -529,6 +538,53 @@ TEST("remote server: copies and moves ask before taking a name, and folders merg
     CHECK(fs::fileExists(root.path + "/b/x.txt"));
     CHECK(startsWith(post(port, "/api/move", "from=%2Fb&to=%2Fb%2Fapp%2Fb&clash=keep"),
                      "HTTP/1.1 409"));
+}
+
+TEST("remote server: the page's star adds and takes off Files' favourites")
+{
+    TempRoot root;
+    CHECK(fs::makeDirectories(root.path + "/Games/"));
+    CHECK(fs::writeFile(root.path + "/a.cia", "cia"));
+    std::mutex lock;
+    std::vector<std::string> list;
+    net::FileSharing sharing;
+    sharing.root = root.path;
+    sharing.favorites = [&]() {
+        std::lock_guard<std::mutex> hold(lock);
+        return list;
+    };
+    sharing.star = [&](const std::string &favorite, bool on) {
+        std::lock_guard<std::mutex> hold(lock);
+        favorites::set(list, favorite, on);
+    };
+    net::Receiver receiver;
+    std::string error;
+    CHECK(receiver.open(0, 0, 0, error));
+    receiver.shareFiles(sharing);
+    Serving serving(receiver);
+    const unsigned short port = receiver.webPort();
+
+    // A folder is named as Files names it, and the answer is the new list.
+    CHECK(bodyOf(post(port, "/api/favorite", "path=%2FGames&on=1")) ==
+          "{\"places\":[],\"favorites\":[{\"name\":\"Games\",\"path\":\"/Games\",\"dir\":true}]}");
+    CHECK(bodyOf(post(port, "/api/favorite", "path=%2Fa.cia&on=1")) ==
+          "{\"places\":[],\"favorites\":[{\"name\":\"Games\",\"path\":\"/Games\",\"dir\":true},"
+          "{\"name\":\"a.cia\",\"path\":\"/a.cia\",\"dir\":false}]}");
+    {
+        std::lock_guard<std::mutex> hold(lock);
+        CHECK((list == std::vector<std::string>{root.path + "/Games/", root.path + "/a.cia"}));
+    }
+    // Asking twice changes nothing; off takes it off, whatever the case.
+    CHECK(startsWith(post(port, "/api/favorite", "path=%2FGames&on=1"), "HTTP/1.1 200"));
+    CHECK(bodyOf(post(port, "/api/favorite", "path=%2FGAMES&on=0")) ==
+          "{\"places\":[],\"favorites\":[{\"name\":\"a.cia\",\"path\":\"/a.cia\",\"dir\":false}]}");
+    // The card itself and what is not there are turned away.
+    CHECK(startsWith(post(port, "/api/favorite", "path=%2F&on=1"), "HTTP/1.1 400"));
+    CHECK(startsWith(post(port, "/api/favorite", "path=%2Fnone&on=1"), "HTTP/1.1 404"));
+    {
+        std::lock_guard<std::mutex> hold(lock);
+        CHECK((list == std::vector<std::string>{root.path + "/a.cia"}));
+    }
 }
 
 TEST("remote server: uploads wait in the staging folder, then take their place")
@@ -643,7 +699,7 @@ TEST("remote server: the file API turns away what it should")
     net::FileSharing sharing;
     sharing.root = root.path;
     bool asked = false;
-    sharing.access = [&](const std::string &from, const std::string &device, bool ask) {
+    sharing.access = [&](const std::string &from, const std::string &device, const std::string &, bool ask) {
         CHECK_EQ(from, std::string("127.0.0.1"));
         CHECK(device.empty());
         asked = asked || ask;
@@ -698,6 +754,61 @@ TEST("remote server: the file API turns away what it should")
           std::string::npos);
     // Links never need permission.
     CHECK(startsWith(get(port, "/"), "HTTP/1.1 200"));
+}
+
+TEST("remote server: a browser always allowed gets a key, and the key lets it in")
+{
+    TempRoot root;
+    const std::string key = "0123456789abcdef0123456789abcdef";
+    std::string give;
+    std::vector<std::string> keys;
+    net::FileSharing sharing;
+    sharing.root = root.path;
+    sharing.access = [&](const std::string &, const std::string &, const std::string &got,
+                         bool) {
+        keys.push_back(got);
+        return got == key || !give.empty() ? net::Access::Allowed : net::Access::Pending;
+    };
+    sharing.keyFor = [&](const std::string &) { return give; };
+    net::Receiver receiver;
+    std::string error;
+    CHECK(receiver.open(0, 0, 0, error));
+    receiver.shareFiles(sharing);
+    Serving serving(receiver);
+    const unsigned short port = receiver.webPort();
+    const auto status = [&](const std::string &cookie) {
+        return roundTrip(port, "GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\n" +
+                                   (cookie.empty() ? "" : "Cookie: " + cookie + "\r\n") +
+                                   "\r\n");
+    };
+
+    // Not allowed yet: no key.
+    std::string response = status("");
+    CHECK(bodyOf(response).find("\"access\":\"pending\"") != std::string::npos);
+    CHECK(response.find("Set-Cookie") == std::string::npos);
+
+    // Always Allow: the next poll hands the key over, for the page only.
+    give = key;
+    response = status("other=1");
+    CHECK(response.find("Set-Cookie: 3dsdl_device=" + key +
+                        "; Max-Age=31536000; Path=/; HttpOnly; SameSite=Strict\r\n") !=
+          std::string::npos);
+    // A browser that has it is not given it again.
+    CHECK(status("3dsdl_device=" + key).find("Set-Cookie") == std::string::npos);
+
+    // Later, from any address, the key alone lets it in.
+    give.clear();
+    keys.clear();
+    response = roundTrip(port, "GET /api/list?path=%2F HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                               "Cookie: theme=dark; 3dsdl_device=" + key + "\r\n\r\n");
+    CHECK(startsWith(response, "HTTP/1.1 200"));
+    CHECK(keys.size() == 1 && keys[0] == key);
+    // Anything that is not a key is no key.
+    keys.clear();
+    CHECK(startsWith(roundTrip(port, "GET /api/list?path=%2F HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                                     "Cookie: 3dsdl_device=" + key.substr(1) + "x\r\n\r\n"),
+                     "HTTP/1.1 403"));
+    CHECK(keys.size() == 1 && keys[0].empty());
 }
 
 TEST("remote server: a silent spare connection does not hold up the next")
@@ -758,7 +869,7 @@ TEST("remote server: the code editor comes once for each version, to anyone")
     CHECK(fs::writeFile(script, "not really gzip"));
     net::FileSharing sharing;
     sharing.root = root.path;
-    sharing.access = [](const std::string &, const std::string &, bool) {
+    sharing.access = [](const std::string &, const std::string &, const std::string &, bool) {
         return net::Access::Unknown;
     };
     sharing.editorScript = script;
@@ -807,7 +918,7 @@ TEST("remote server: status, links for the page, hidden files and titles")
     net::FileSharing sharing;
     sharing.root = root.path;
     bool allowed = false;
-    sharing.access = [&](const std::string &from, const std::string &, bool ask) {
+    sharing.access = [&](const std::string &from, const std::string &, const std::string &, bool ask) {
         std::lock_guard<std::mutex> hold(lock);
         if (allowed) {
             return net::Access::Allowed;
@@ -881,7 +992,7 @@ TEST("remote server: uploads say who sent them and where they stand in the batch
     std::string asking;
     net::FileSharing sharing;
     sharing.root = root.path;
-    sharing.access = [&](const std::string &, const std::string &device, bool ask) {
+    sharing.access = [&](const std::string &, const std::string &device, const std::string &, bool ask) {
         std::lock_guard<std::mutex> hold(lock);
         if (ask) {
             asking = device;
@@ -1011,7 +1122,7 @@ TEST("remote server: a send says if 3dsDL's page made it, holds 20 links, and a 
     bool turnedAway = false;
     net::FileSharing sharing;
     // Turning down file access is a list of its own.
-    sharing.access = [&](const std::string &, const std::string &, bool) {
+    sharing.access = [&](const std::string &, const std::string &, const std::string &, bool) {
         return net::Access::Denied;
     };
     sharing.refuseLinks = [&](const std::string &from) {
