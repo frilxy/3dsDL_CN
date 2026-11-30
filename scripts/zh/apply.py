@@ -14,12 +14,19 @@ and a maintainer want to see after an upstream merge.
 """
 
 import argparse
+import re
 import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CATALOG = ROOT / "zh" / "zh.tsv"
 STRINGS = ROOT / "zh" / "strings.tsv"
+# 字符串级替换只作用在这些调用/字段所在行，避免误改日志字段、协议常量等。
+UI_LINE = re.compile(
+    r"drawText|drawMarquee|drawCentered|drawTopChrome|drawButton|drawTile|"
+    r"drawTab|drawTag|drawBadge|drawFacts|drawEmblem|ui::message|"
+    r"dialog\.|spec\.|control\.|label|Control|add\(|offer\(|items =|"
+    r"buttons|emptyText|\.header|\.title|\.action|\.back|menu")
 SUFFIX = ROOT / "zh" / "VERSION_SUFFIX"
 
 
@@ -125,10 +132,16 @@ def main():
             text = files.get(str(target.relative_to(ROOT)))
             if text is None:
                 text = target.read_text("utf-8")
-            for english, chinese in string_pairs:
-                quoted = '"' + english + '"'
-                if quoted in text:
-                    text = text.replace(quoted, '"' + chinese + '"')
+            lines = text.split("\n")
+            for index, line in enumerate(lines):
+                if not UI_LINE.search(line):
+                    continue
+                for english, chinese in string_pairs:
+                    quoted = '"' + english + '"'
+                    if quoted in line:
+                        line = line.replace(quoted, '"' + chinese + '"')
+                lines[index] = line
+            text = "\n".join(lines)
             files[str(target.relative_to(ROOT))] = text
 
     applied = len(entries) - len(unmatched)

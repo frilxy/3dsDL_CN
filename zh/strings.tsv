@@ -216,16 +216,21 @@ Open	打开
 Copy	复制
 Mark	标记
 Path	路径
-item	项目
 Sort	排序
 file	文件
 Let 	是否允许 
 Size	大小
  of 	 / 
 Iran	伊朗
-CIA	个 CIA
 Cut	剪切
 Off	不显示
 On	显示
 ?	 吗？
 .	。
+All installed	全部安装完成
+Cannot install	无法安装
+History Is Empty	下载记录为空
+No Allowed Devices	没有已允许的设备
+Not Removed	未移除
+Show Hidden Files	显示隐藏文件
+Sounds Unavailable	音效不可用
