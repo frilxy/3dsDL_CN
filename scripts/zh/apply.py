@@ -22,12 +22,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 CATALOG = ROOT / "zh" / "zh.tsv"
 STRINGS = ROOT / "zh" / "strings.tsv"
 # 字符串级替换只作用在这些调用/字段所在行，避免误改日志字段、协议常量等。
-UI_LINE = re.compile(
-    r"drawText|drawMarquee|drawCentered|drawTopChrome|drawButton|drawTile|"
-    r"drawTab|drawTag|drawBadge|drawFacts|drawEmblem|ui::message|"
-    r"dialog\.|spec\.|control\.|label|Control|add\(|offer\(|items =|"
-    r"buttons|emptyText|\.header|\.title|\.action|\.back|menu|facts\.push_back")
-SUFFIX = ROOT / "zh" / "VERSION_SUFFIX"
+# 字符串级替换跳过这些行：日志字段、事件键、协议常量，它们不是界面文案。
+NON_UI = re.compile(r"logging::|eventlog::|crash::|\"log\"|json::")
+SUFFIX = ROOTSUFFIX = ROOT / "zh" / "VERSION_SUFFIX"
 
 
 def unescape(text):
@@ -134,7 +131,7 @@ def main():
                 text = target.read_text("utf-8")
             lines = text.split("\n")
             for index, line in enumerate(lines):
-                if not UI_LINE.search(line):
+                if NON_UI.search(line):
                     continue
                 for english, chinese in string_pairs:
                     quoted = '"' + english + '"'

@@ -247,3 +247,31 @@ Remove Unfinished Install	移除未完成的安装
 Tickets Restored	ticket 已恢复
 Hex View	十六进制查看
 OK	确定
+Forget Allowed Devices	忘记已允许的设备
+Clear Download History	清空下载记录
+Sort Files	文件排序
+Sounds	音效
+There is nothing to clear.	没有可清除的记录。
+There is nothing to forget.	没有可忘记的设备。
+Sounds need the DSP firmware dump, 	音效需要 DSP 固件，
+DSP1 homebrew, then start 3dsDL again.	用 DSP1 自制程序生成，然后重启 3dsDL。
+Add Seeds	添加种子
+Export Ticket	导出 ticket
+Exporting...	正在导出……
+Restoring deleted tickets...	正在恢复已删除的 ticket……
+Some Tickets Not Restored	部分 ticket 未恢复
+Delete Ticket	删除 ticket
+No seeddb.bin	未找到 seeddb.bin
+Favourites	收藏夹
+Select All	全选
+Deselect	取消选择
+Select	选择
+Selected Item	选中项
+Selected	已选中
+Star	收藏
+Unstar	取消收藏
+Paste	粘贴
+Info	信息
+All	全部
+Picture 3 of 12	图片（共 12 张）
+Picture	图片
