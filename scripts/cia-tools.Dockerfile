@@ -5,9 +5,22 @@ ARG MAKEROM_SHA256="6f36f77946742d2b8286a92d887e845e06d430998ed4a9c4856d8ea2d4ee
 ARG BANNERTOOL_URL="https://github.com/diasurgical/bannertool/releases/download/1.2.0/bannertool.zip"
 ARG BANNERTOOL_SHA256="69768596f836acb3e3aeaa66e47c6ba560dde813c6dfcd33c8afc25fe29b7524"
 
-RUN apt-get update && \
+# archive.ubuntu.com is unreachable from some CI networks (it times out, and
+# the build fails before anything else has run). Use the mirror GitHub's own
+# runners resolve, and keep the stock one as a fallback.
+RUN set -eux; \
+    sed -i \
+        -e 's|http://archive.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|' \
+        -e 's|http://security.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|' \
+        /etc/apt/sources.list; \
+    apt-get update || { \
+        sed -i \
+            -e 's|http://azure.archive.ubuntu.com/ubuntu|http://archive.ubuntu.com/ubuntu|' \
+            /etc/apt/sources.list; \
+        apt-get update; \
+    }; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates curl unzip && \
+        ca-certificates curl unzip; \
     rm -rf /var/lib/apt/lists/*
 
 RUN curl -fsSL "${MAKEROM_URL}" -o /tmp/makerom.zip && \
