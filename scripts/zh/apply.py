@@ -26,7 +26,7 @@ UI_LINE = re.compile(
     r"drawText|drawMarquee|drawCentered|drawTopChrome|drawButton|drawTile|"
     r"drawTab|drawTag|drawBadge|drawFacts|drawEmblem|ui::message|"
     r"dialog\.|spec\.|control\.|label|Control|add\(|offer\(|items =|"
-    r"buttons|emptyText|\.header|\.title|\.action|\.back|menu")
+    r"buttons|emptyText|\.header|\.title|\.action|\.back|menu|facts\.push_back")
 SUFFIX = ROOT / "zh" / "VERSION_SUFFIX"
 
 
