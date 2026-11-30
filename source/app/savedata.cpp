@@ -495,16 +495,11 @@ Result restore(const Target &target, const std::string &name, Progress &progress
     const ArchivePath root("/");
 
     std::set<std::string> inUse;
-    if (target.kind == Kind::Save) {
-        code = FSUSER_DeleteDirectoryRecursively(context.archive, root.get());
-        if (R_FAILED(code)) {
-            context.result.message = "The old save could not be cleared (" +
-                                     describe(code) + ").";
-            return context.result;
-        }
-    } else {
-        // Extra data is cleared file by file, leaving what the system holds
-        // open; those files are not restored either.
+    {
+        // Cleared file by file, leaving what the system holds open; those
+        // files are not restored either. Deleting the root in one call is
+        // refused on some saves with 0xC92044F0 ("directory is not empty"),
+        // which used to stop the restore before anything was written.
         std::vector<Item> present;
         listArchive(context.archive, "/", present);
         for (const Item &item : present) {
@@ -526,6 +521,7 @@ Result restore(const Target &target, const std::string &name, Progress &progress
         }
         for (auto item = present.rbegin(); item != present.rend(); ++item) {
             if (item->folder) {
+                // Deepest first, so a folder is empty by the time it goes.
                 FSUSER_DeleteDirectory(context.archive, ArchivePath(item->path).get());
             }
         }
