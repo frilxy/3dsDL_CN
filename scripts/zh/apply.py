@@ -19,6 +19,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CATALOG = ROOT / "zh" / "zh.tsv"
+STRINGS = ROOT / "zh" / "strings.tsv"
 SUFFIX = ROOT / "zh" / "VERSION_SUFFIX"
 
 
@@ -108,6 +109,27 @@ def main():
             elif new not in text:
                 unmatched.append((path, old, "not found"))
         files[path] = text
+
+    # 字符串级替换：上游重构代码后整块替换常常对不上，但文案本身还在。
+    # 块先应用（它们产出的已是中文），再按最长优先替换剩下的英文串。
+    string_pairs = []
+    if STRINGS.exists():
+        for line in STRINGS.read_text("utf-8").splitlines():
+            if not line or line.startswith("#") or "\t" not in line:
+                continue
+            english, chinese = line.split("\t")[:2]
+            string_pairs.append((unescape(english), unescape(chinese)))
+        string_pairs.sort(key=lambda pair: -len(pair[0]))
+        for target in sorted(ROOT.glob("source/**/*.cpp")) + sorted(
+                ROOT.glob("source/**/*.hpp")):
+            text = files.get(str(target.relative_to(ROOT)))
+            if text is None:
+                text = target.read_text("utf-8")
+            for english, chinese in string_pairs:
+                quoted = '"' + english + '"'
+                if quoted in text:
+                    text = text.replace(quoted, '"' + chinese + '"')
+            files[str(target.relative_to(ROOT))] = text
 
     applied = len(entries) - len(unmatched)
     if not args.check:

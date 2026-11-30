@@ -1,0 +1,231 @@
+# 构建期字符串替换：英文 -> 中文。源码重构后仍能命中，\n 是换行。
+ from the Homebrew Launcher and install it from there.	，然后从那里安装。
+ The queue was stopped; the rest are still in it.	 下载队列已停止；剩余项目仍在队列中。
+The console will not take this version while 	主机在安装着 
+ What failed stays in the queue to try again.	 失败的项目保留在下载队列中，以便重试。
+Not installed: Not Now was chosen on the 3DS.	未安装：已在 3DS 上选择暂不处理。
+Eastern Time (US, Canada), Colombia, Peru	东部时间（美国、加拿大）、哥伦比亚、秘鲁
+ is already installed, and it was kept.	 已安装，并已保留。
+Central Time (US, Canada), Mexico City	中部时间（美国、加拿大）、墨西哥城
+Waiting for you to choose on the 3DS.	请在 3DS 上进行选择。
+UK, Ireland, Portugal, Iceland, Ghana	英国、爱尔兰、葡萄牙、冰岛、加纳
+China, Singapore, Philippines, Perth	中国、新加坡、菲律宾、珀斯
+The install was stopped on the 3DS.	已在 3DS 上停止安装。
+The install could not be finished. 	无法完成安装。
+Eastern Europe, Egypt, South Africa	东欧、埃及、南非
+Moscow, Turkey, Saudi Arabia, Kenya	莫斯科、土耳其、沙特阿拉伯、肯尼亚
+The ticket could not be deleted. 	无法删除 ticket。
+Atlantic Time, Venezuela, Bolivia	大西洋时间、委内瑞拉、玻利维亚
+Central Europe, Nigeria, Algeria	中欧、尼日利亚、阿尔及利亚
+Could not remove the installed 	无法移除已安装的 
+Pakistan, Uzbekistan, Maldives	巴基斯坦、乌兹别克斯坦、马尔代夫
+Solomon Islands, New Caledonia	所罗门群岛、新喀里多尼亚
+Cancel was chosen on the 3DS.	已在 3DS 上选择取消。
+ manage files on the SD card?	 管理 SD 卡上的文件？
+No software in system memory.	系统内存中没有软件。
+Installing is not available.	安装功能不可用。
+No updates or DLC installed.	未安装更新或 DLC。
+No software on the SD card.	SD 卡上没有软件。
+Remove Unfinished Installs	移除未完成的安装
+Mountain Time (US, Canada)	山地时间（美国、加拿大）
+Brazil, Argentina, Uruguay	巴西、阿根廷、乌拉圭
+Thailand, Vietnam, Jakarta	泰国、越南、雅加达
+Open a folder and choose 	请打开文件夹，然后在“选项”中选择“
+Software in System Memory	系统内存中的软件
+Delete the extra data of 	删除“
+Looking at the tickets...	正在检查 ticket……
+Pacific Time (US, Canada)	太平洋时间（美国、加拿大）
+ could not be removed. 	 无法移除。
+Install and Delete File	安装后删除文件
+Exporting the ticket...	正在导出 ticket……
+Restore Deleted Tickets	恢复已删除的 ticket
+Line Islands (Kiribati)	莱恩群岛（基里巴斯）
+No software installed.	未安装软件。
+Delete the ticket for 	删除“
+Sydney, Brisbane, Guam	悉尼、布里斯班、关岛
+ is installed. Start 	 时无法安装此版本。请通过自制软件启动器（Homebrew Launcher）启动 
+ Nothing was changed.	 未作任何更改。
+This folder is empty.	此文件夹为空。
+ may use the SD card.	 使用 SD 卡。
+ on the console with 	”替换主机上的
+No updates installed.	未安装更新。
+Delete Unused Tickets	删除未使用的 ticket
+UAE, Oman, Azerbaijan	阿联酋、阿曼、阿塞拜疆
+ on the SD card and 	 的 SD 卡空间，而目前仅有 
+American Samoa, Niue	美属萨摩亚、纽埃
+Remove from History	从下载记录中移除
+ without a backup: 	（无备份）：
+Software on SD Card	SD 卡上的软件
+Back Up and Restore	备份与恢复
+Could not replace 	无法替换 
+Install and Delete	安装后删除
+Delete with Ticket	连同 ticket 删除
+Delete the ticket 	删除 
+Azores, Cape Verde	亚速尔群岛、佛得角
+Bangladesh, Bhutan	孟加拉国、不丹
+Install cancelled	安装已取消
+You leave Receive	离开“接收”界面
+No DLC installed.	未安装 DLC。
+Delete Extra Data	删除额外数据
+Export to SD Card	导出到 SD 卡
+Marquesas Islands	马克萨斯群岛
+New Zealand, Fiji	新西兰、斐济
+Not enough space	空间不足
+Install failed: 	安装失败：
+Forget Clipboard	清空剪贴板
+Install All CIAs	安装全部 CIA
+ needs to start?	 启动所需的 ticket？
+India, Sri Lanka	印度、斯里兰卡
+Adelaide, Darwin	阿德莱德、达尔文
+Lord Howe Island	豪勋爵岛
+Resume Download	继续下载
+Asking whether 	正在询问是否允许 
+Copy to SD Card	复制到 SD 卡
+Updates and DLC	更新与 DLC
+Ticket Exported	ticket 已导出
+Chatham Islands	查塔姆群岛
+Install failed	安装失败
+Download Again	重新下载
+Install Ticket	安装 ticket
+This Folder...	此文件夹……
+Queue Finished	下载队列处理结束
+No extra data.	没有额外数据。
+Hawaii, Tahiti	夏威夷、大溪地
+Not Installed	未安装
+CIA Installer	CIA 安装器
+Ready to Move	已准备移动
+Ready to Copy	已准备复制
+Favourites...	收藏夹……
+Reverse Order	反向排序
+Show in Files	在“文件管理”中显示
+No save data.	没有存档。
+Delete Backup	删除备份
+System Memory	系统内存
+No Seed Added	未添加 seed
+Not installed	未安装
+Delete Unused	删除未使用项
+South Georgia	南乔治亚岛
+The running 	正在运行的 
+Open as Text	以文本打开
+ in Options.	”。
+Download Now	立即下载
+Add to Queue	加入下载队列
+Replace the 	用“
+Not readable	无法读取
+All Software	全部软件
+Not Exported	未导出
+Baker Island	贝克岛
+Newfoundland	纽芬兰
+Japan, Korea	日本、韩国
+Tonga, Samoa	汤加、萨摩亚
+Delete File	删除文件
+Open as Hex	以十六进制打开
+Unfavourite	取消收藏
+Clear Marks	清除标记
+Marked Item	已标记项目
+, saved as 	，已备份为 
+ downloaded	 已下载
+Don't Allow	不允许
+View as Hex	以十六进制查看
+Not Deleted	未删除
+No tickets.	没有 ticket。
+Afghanistan	阿富汗
+Paste Here	粘贴到此处
+Properties	属性
+New Folder	新建文件夹
+ installed	 已安装
+Queue Done	下载队列处理完成
+Remove All	全部移除
+Backups in	备份位置
+Extra Data	额外数据
+Unfinished	未完成
+On SD card	位于 SD 卡
+Seed Added	已添加 seed
+ is free.	 可用。
+It needs 	需要 
+Move Here	移动到此处
+Favourite	收藏
+Download 	下载 
+Save Data	存档
+Installed	已安装
+Saved as 	已保存为 
+Install 	安装 
+New File	新建文件
+Hidden: 	隐藏文件：
+Mark All	全部标记
+Contains	包含
+Download	下载
+Title ID	软件 ID
+Clean Up	清理
+Software	软件
+Not read	无法读取
+Looks in	查找位置
+Get Seed	获取 seed
+ needs 	 需要 
+Install	安装
+History	下载记录
+Options	选项
+Extract	解压
+Folders	文件夹
+Sort...	排序……
+Reading	正在读取
+install	安装
+ failed	 失败
+Saved: 	已保存：
+Receive	接收
+Address	地址
+Not Now	暂不处理
+Restore	恢复
+Version	版本
+SD Card	SD 卡
+Updates	更新
+Showing	正在显示
+Unknown	未知
+Myanmar	缅甸
+Rename	重命名
+Delete	删除
+Unmark	取消标记
+Sorted	排序方式
+Marked	已标记
+Cancel	取消
+Folder	文件夹
+Remove	移除
+Device	设备
+ from 	，来自 
+Titles	软件管理
+Unused	未使用
+Update	更新
+Launch	启动
+Alaska	阿拉斯加
+Close	关闭
+Files	文件
+From 	来自 
+Order	排序
+ and 	 和 
+ more	 项
+Queue	下载队列
+Allow	允许
+Until	有效期至
+Title	软件
+Saved	已保存
+Nepal	尼泊尔
+Eucla	尤克拉
+Back	返回
+Edit	编辑
+Open	打开
+Copy	复制
+Mark	标记
+Path	路径
+item	项目
+Sort	排序
+file	文件
+Let 	是否允许 
+Size	大小
+ of 	 / 
+Iran	伊朗
+CIA	个 CIA
+Cut	剪切
+Off	不显示
+On	显示
+?	 吗？
+.	。
