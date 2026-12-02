@@ -127,6 +127,10 @@ def main():
         string_pairs.sort(key=lambda pair: -len(pair[0]))
         for target in sorted(ROOT.glob("source/**/*.cpp")) + sorted(
                 ROOT.glob("source/**/*.hpp")):
+            # 网页端走 zh/web.tsv：那里的 HTML 属性（type="file" 之类）不能碰，
+            # 否则文件选择框会失效，上传按钮点了没反应。
+            if target.name == "remote_page.cpp":
+                continue
             text = files.get(str(target.relative_to(ROOT)))
             if text is None:
                 text = target.read_text("utf-8")
@@ -142,8 +146,10 @@ def main():
             text = "\n".join(lines)
             files[str(target.relative_to(ROOT))] = text
 
-    # 网页端整块在 C++ 原始字符串里，HTML 文本节点与 JS 单引号串都不经过
-    # 上面的引号替换，单独按短语处理（最长优先、整词匹配）。
+    # 网页端整块在 C++ 原始字符串里。只替换「显示位置」的文本：HTML 文本节点、
+    # aria-label/title/placeholder 的属性值、以及 add('标签', ...) 的第一个参数。
+    # 不能整词替换整份文件——键盘键名（'Home'、'Delete'）和 type="file" 之类
+    # 的属性值也长一样，替换了会让按钮和快捷键失效。
     if WEB.exists():
         target = ROOT / "source/core/remote_page.cpp"
         if target.exists():
@@ -156,8 +162,17 @@ def main():
                 pairs.append((unescape(english), unescape(chinese)))
             pairs.sort(key=lambda pair: -len(pair[0]))
             for english, chinese in pairs:
-                text = re.sub(r"(?<![A-Za-z])" + re.escape(english) + r"(?![A-Za-z])",
-                              chinese, text)
+                word = re.escape(english)
+                pattern = (r"(?<![A-Za-z])(?:" + word + r")(?![A-Za-z])")
+                # 文本节点
+                text = re.sub(r">" + pattern + r"<", ">" + chinese + "<", text)
+                # 属性值
+                for attribute in ("aria-label", "title", "placeholder"):
+                    text = re.sub(attribute + r'="' + pattern + r'"',
+                                  attribute + '="' + chinese + '"', text)
+                # 菜单项：add('标签', 动作, ...)
+                text = re.sub(r"add\('" + pattern + r"',",
+                              "add('" + chinese + "',", text)
             files[str(target.relative_to(ROOT))] = text
 
     applied = len(entries) - len(unmatched)
