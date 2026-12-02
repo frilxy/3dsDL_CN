@@ -1,0 +1,7 @@
+# 网页端逐行替换：只改这些显示用标签，整行必须原样匹配，改不动就报错。
+const b = $('#starbtn'), on = starred(F.cwd), label = on ? 'Unstar' : 'Star';	const b = $('#starbtn'), on = starred(F.cwd), label = on ? '取消收藏' : '收藏';
+    if (F.clip) add(F.clip.cut ? 'Move Here' : 'Paste Here', 'paste', paste);	    if (F.clip) add(F.clip.cut ? '移动到此处' : '粘贴到此处', 'paste', paste);
+  } else if (cias.length) add(cias.length === paths.length ? 'Install on 3DS' : 'Install ' + plural(cias.length, 'CIA'), 'install', () => install(cias), {main: true});	  } else if (cias.length) add(cias.length === paths.length ? '安装到 3DS' : '安装 ' + plural(cias.length, 'CIA'), 'install', () => install(cias), {main: true});
+  if (one) add(starred(p) ? 'Unstar' : 'Star', 'star', () => star(p, !starred(p)), {id: 'star'});	  if (one) add(starred(p) ? '取消收藏' : '收藏', 'star', () => star(p, !starred(p)), {id: 'star'});
+      '</span><span class="mt">' + esc(e.dir ? 'Folder' : size(e.size)) + '</span>';	      '</span><span class="mt">' + esc(e.dir ? '文件夹' : size(e.size)) + '</span>';
+aria-label="Select ' + esc(e.name) + '"	aria-label="选择 ' + esc(e.name) + '"

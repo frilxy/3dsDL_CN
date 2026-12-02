@@ -22,6 +22,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 CATALOG = ROOT / "zh" / "zh.tsv"
 STRINGS = ROOT / "zh" / "strings.tsv"
 WEB = ROOT / "zh" / "web.tsv"
+WEB_CODE = ROOT / "zh" / "web-code.tsv"
 # 字符串级替换只作用在这些调用/字段所在行，避免误改日志字段、协议常量等。
 # 字符串级替换跳过这些行：日志字段、事件键、协议常量，它们不是界面文案。
 NON_UI = re.compile(r"logging::|eventlog::|crash::|\"log\"|json::")
@@ -173,6 +174,23 @@ def main():
                 # 菜单项：add('标签', 动作, ...)
                 text = re.sub(r"add\('" + pattern + r"',",
                               "add('" + chinese + "',", text)
+            files[str(target.relative_to(ROOT))] = text
+
+    # 网页里由 JS 拼出来的标签（三元表达式里选词），整行替换，行号变了就对不上，
+    # 由下面的检查报出来，不会悄悄失效。
+    if WEB_CODE.exists():
+        target = ROOT / "source/core/remote_page.cpp"
+        if target.exists():
+            text = files.get(str(target.relative_to(ROOT))) or target.read_text("utf-8")
+            for number, line in enumerate(WEB_CODE.read_text("utf-8").splitlines(), 1):
+                if not line or line.startswith("#") or "\t" not in line:
+                    continue
+                english, chinese = line.split("\t")[:2]
+                english, chinese = unescape(english), unescape(chinese)
+                if english not in text:
+                    unmatched.append(("source/core/remote_page.cpp", english, "not found"))
+                    continue
+                text = text.replace(english, chinese)
             files[str(target.relative_to(ROOT))] = text
 
     applied = len(entries) - len(unmatched)
