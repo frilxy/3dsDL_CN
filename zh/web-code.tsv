@@ -5,3 +5,9 @@ const b = $('#starbtn'), on = starred(F.cwd), label = on ? 'Unstar' : 'Star';	co
   if (one) add(starred(p) ? 'Unstar' : 'Star', 'star', () => star(p, !starred(p)), {id: 'star'});	  if (one) add(starred(p) ? '取消收藏' : '收藏', 'star', () => star(p, !starred(p)), {id: 'star'});
       '</span><span class="mt">' + esc(e.dir ? 'Folder' : size(e.size)) + '</span>';	      '</span><span class="mt">' + esc(e.dir ? '文件夹' : size(e.size)) + '</span>';
 aria-label="Select ' + esc(e.name) + '"	aria-label="选择 ' + esc(e.name) + '"
+  if (taken) return ask('Cannot upload', 'A file already has the name ' + taken + '.', {buttons: ['OK']});	  if (taken) return ask('无法上传', '已存在同名文件 ' + taken + '。', {buttons: ['确定']});
+  if (F.free >= 0 && need > F.free) return ask('Not enough space', 'These need ' + size(need) + ' and the SD card has ' + size(F.free) + ' free.', {buttons: ['OK']});	  if (F.free >= 0 && need > F.free) return ask('空间不足', '这些文件需要 ' + size(need) + '，而 SD 卡只有 ' + size(F.free) + ' 可用。', {buttons: ['确定']});
+  if (big) return ask('Too big for the SD card', base(big.path) + " is 4 GiB or more, which the SD card's FAT32 cannot hold.", {buttons: ['OK']});	  if (big) return ask('文件过大', base(big.path) + ' 达到或超过 4 GiB，SD 卡的 FAT32 无法存放。', {buttons: ['确定']});
+    if (empty.length > 3) toast('Making ' + empty.length + ' folders...');	    if (empty.length > 3) toast('正在创建 ' + empty.length + ' 个文件夹……');
+        if (!e.quiet) ask('Cannot upload', 'Could not make ' + d + ': ' + e.message, {buttons: ['OK']});	        if (!e.quiet) ask('无法上传', '无法创建 ' + d + '：' + e.message, {buttons: ['确定']});
+    if (!files.length) return toast('Made ' + plural(empty.length, 'folder'), 'good');	    if (!files.length) return toast('已创建 ' + plural(empty.length, '个文件夹'), 'good');
