@@ -157,10 +157,13 @@ installed, and a game older than the installed version.
     New 3DS XL on 2026-11-09: 0xD8A08012 after removing itself, as removing
     a title also deleted the import waiting to be committed.)
 33. An update and a DLC install over their game, and LAUNCH opens the game.
-34. An install has no Cancel, B does nothing and HOME is held back until it
-    ends. Stopping one used to leave the SD card unreadable until a restart
-    (issue #15). A direct install keeps Cancel until the CIA's header has
-    arrived, then loses it.
+34. Cancelling halfway leaves nothing behind: the title is not on the HOME
+    Menu, Titles shows no unfinished install, the free space is back and
+    installing it again works. A direct install cancels the same way. The
+    reinstall of the running 3dsDL, and an install after REPLACE removed the
+    installed version, have no Cancel and hold HOME back. Issue #15 reported
+    a stop leaving the SD card unreadable until a restart; Stopping halfway,
+    below, is the check for that.
 35. A CIA bigger than the free space is refused before anything is written.
 36. LAUNCH after installing starts the title, from both the `.3dsx` and the
     CIA build. Installing 3dsDL's own CIA over itself from the CIA build works.
@@ -168,6 +171,15 @@ installed, and a game older than the installed version.
     shows "ZCIA" with its icon and name in Files and installs from there,
     from the Receive page and after downloading it, and the game starts.
     Note how long a game of 1 GiB or more takes next to its `.cia`.
+36b. Install All on a folder of three CIAs, Cancel the second: Skip This
+    One goes on to the third, Stop All leaves it not tried, and the summary
+    names them. The same in the queue, for downloads and installs (what was
+    skipped or not reached stays queued), and for CIAs sent from the page.
+    A single download or install still asks only Keep Going or Stop.
+36c. A replacement keyboard CIA asks with a red Install Anyway, installs,
+    and typing in 3dsDL and System Settings uses it. A HOME Menu or
+    firmware CIA is refused, and an older keyboard than the installed one
+    is refused without asking.
 
 ### Files
 
@@ -211,6 +223,10 @@ with a few hundred files.
     good ones installs the rest without stopping, then one summary names
     each one not installed with why (#37). SELECT and a tap on an icon
     select rows, and Options says Select, Deselect and Select All (#32).
+44d. Files' path: tap SD and each folder above the current one, and Files
+    goes there with the folder you came from highlighted. In a deep folder
+    the middle folds into "...", which lists what it holds. The parts and
+    chevrons fit the line with the console's font.
 
 ### Software updates and Titles
 
@@ -223,6 +239,10 @@ with a few hundred files.
 46. Titles lists every installed game, update and DLC with the right icon,
     name, version and size, including DSiWare in the system memory, and no
     system titles. The CIA build can read every icon (FS access rights).
+46a. Titles leads with a Homebrew row counting the apps in /3ds/; it and R
+    open the Homebrew list with names and icons. Start opens an app (CIA
+    build: with the Homebrew Launcher's title set in Rosalina), Show in
+    Files lands on its file, Delete removes it and the list follows.
 47. Launch from Software starts the game. Get Seed on a seed-encrypted game
     adds its seed, and the game then starts.
 48. Delete an update: the game stays and goes back to its first version.
@@ -327,6 +347,15 @@ with a few hundred files.
     rename, upload and delete in that folder: the console's list follows
     within a second or two. Moving the folder itself away lands Files on
     the nearest folder still there.
+58o. Save a file of 500 MB or more from the page, and while it goes, browse
+    folders, open a picture and save a second file: everything answers and
+    both files arrive whole (#51).
+58p. Pull the power during a download, start 3dsDL again: log.txt has
+    `downloads.swept` and the hidden part file is gone.
+58q. On the page, Download a folder of 1 GB or more, and a selection of a
+    folder and two files: each saves one ZIP with the right name and size,
+    the browser shows progress, Finder and Windows open it, and the page
+    still answers meanwhile.
 
 ### Saves, tickets and sounds
 
@@ -347,6 +376,40 @@ with a few hundred files.
 66. Sounds play on moving, choosing and going back, and stop with Sounds
     off in Other Settings; without sdmc:/3ds/dspfirm.cdc the setting says
     unavailable and nothing else changes.
+
+## Stopping halfway
+
+Ten stops in a row on one SD card, to show a stop never harms the card
+(issue #15). Use a card that passed a full h2testw or F3 run, and a CIA of
+at least 1.5 GB that is not installed.
+
+Before: back the card up, then on the computer run
+`python3 -I scripts/sd-check.py save /Volumes/<card> before.json` and
+check the card is clean (`diskutil verifyVolume`, or chkdsk on Windows).
+
+Each stop is a different job and point. Press Cancel (or B), then Stop:
+
+1. Download a large file, stop at 10%.
+2. Download it again with 4 connections, stop at 60%.
+3. Install the CIA from Files, stop at 5%.
+4. Install it, stop at 50%.
+5. Install it, stop at 95%.
+6. Direct install of a CIA link from the Queue, stop at 50%.
+7. Install the CIA and press HOME at 50%, then close 3dsDL.
+8. Upload the CIA from the Receive page, close the tab at 50%.
+9. Extract a large ZIP or 7z, stop at 50%.
+10. Copy a folder of 1 GB or more in Files, stop at 50%.
+
+After every stop: Files still lists the card, the HOME Menu still shows
+its icons, the free space is what it was before the job, and log.txt has
+the job's `.stopped` line (an install's carries `bytes` and AM's `code`,
+which should be 0x00000000). After stops 3 to 7, Titles shows no
+unfinished install, and installing the CIA through to the end works.
+
+After the tenth: power off, run `sd-check.py compare /Volumes/<card>
+before.json` (it must report 0 missing or changed) and verify the card
+again, then copy a file to it, eject, remount and check it is still there.
+One failure anywhere is a fail: keep the card as it is and the log.
 
 ## Results so far
 

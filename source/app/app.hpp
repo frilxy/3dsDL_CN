@@ -5,6 +5,7 @@
 #include "download_engine.hpp"
 #include "file_index.hpp"
 #include "file_types.hpp"
+#include "homebrew_reader.hpp"
 #include "library.hpp"
 #include "savedata.hpp"
 #include "platform.hpp"
@@ -109,10 +110,13 @@ private:
     // then says so. why, when given, is set to the reason it was not
     // installed, or to why nothing went in when it was already, for
     // whoever asked from elsewhere (the Receive page, a batch's summary).
+    // stopped, when given, says the person stopped the install as it ran,
+    // which ends a batch.
     bool installCia(const std::string &path, const cia::Info &info,
                     bool deleteAfter, const std::string &address,
                     InstallDialogs dialogs = InstallDialogs::All,
-                    bool *alreadyInstalled = nullptr, std::string *why = nullptr);
+                    bool *alreadyInstalled = nullptr, std::string *why = nullptr,
+                    bool *stopped = nullptr);
     // Puts an older version of the running app (3dsDL itself), or the same
     // one again, in its place: the CIA goes in uncommitted to check it goes
     // in whole, that copy is dropped, the running one is removed, then the
@@ -131,6 +135,10 @@ private:
     // Files, then saves the index if it changed. select, when given, is the
     // entry to open Files on, highlighted in its folder.
     void filesScreen(const std::string &select = "");
+    // The .3dsx apps in sdmc:/3ds/ (issue #30), from homebrewReader_, and
+    // what can be done with one.
+    void homebrewScreen();
+    void homebrewPage(const HomebrewApp &app);
     void browseFiles(const std::string &select = "");
     // Stars path (see favorites.hpp) or takes its star away, and says so.
     void toggleFavorite(const std::string &path);
@@ -211,6 +219,9 @@ private:
     // a worker at start, taken in by the frame hook, saved when Files closes
     // and when 3dsDL does.
     void startIndexLoad();
+    // Deletes unfinished downloads that nothing can resume, and uploads that
+    // never finished, which would otherwise take room unseen.
+    void sweepPartials();
     void pollIndex();
     void saveIndex();
     // Waits, with a progress bar, until everything is read; false, after
@@ -348,6 +359,7 @@ private:
     bool clipboardCut_ = false;
     library::Snapshot library_;
     library::Loader libraryLoader_;
+    HomebrewReader homebrewReader_; // while Titles is open
     // Goes up each time library_ changes, so screens know to look again.
     uint32_t libraryGeneration_ = 0;
     // What Files has read of the SD card this session.

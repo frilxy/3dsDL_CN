@@ -4,6 +4,7 @@
 #include "file_ops.hpp"
 #include "fs_util.hpp"
 #include "remote_server.hpp"
+#include "zip.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -657,6 +658,164 @@ TEST("remote server: a stopping listener gives up an upload part way")
     CHECK(response.empty());
     CHECK(!fs::fileExists(root.path + "/slow.bin"));
     CHECK(!fs::fileExists(root.path + "/.3dsdl-upload.part"));
+}
+
+TEST("remote server: a download in progress leaves the page and other downloads answered")
+{
+    TempRoot root;
+    std::mutex lock;
+    std::vector<net::Transfer> finished;
+    std::atomic<int> working {0};
+    net::FileSharing sharing;
+    sharing.root = root.path;
+    sharing.progress = [&](const net::Transfer &transfer) {
+        if (transfer.finished) {
+            std::lock_guard<std::mutex> hold(lock);
+            finished.push_back(transfer);
+        }
+    };
+    sharing.working = [&working](bool starting) { working += starting ? 1 : -1; };
+    // Far more than the sockets between here and the client can hold.
+    std::string big(24 * 1024 * 1024 + 13, '\0');
+    for (size_t index = 0; index < big.size(); ++index) {
+        big[index] = static_cast<char>(index * 7 + index / 4093);
+    }
+    CHECK(fs::writeFile(root.path + "/big.bin", big));
+    CHECK(fs::writeFile(root.path + "/small.txt", "small"));
+    net::Receiver receiver;
+    std::string error;
+    CHECK(receiver.open(0, 0, 0, error));
+    receiver.shareFiles(sharing);
+    Serving serving(receiver);
+    const unsigned short port = receiver.webPort();
+
+    // A browser saving the big file, which stops reading for a while.
+    const int saving = connectTo(port);
+    sendText(saving, "GET /api/file?path=%2Fbig.bin&download=1 HTTP/1.1\r\n"
+                     "Host: 127.0.0.1\r\n\r\n");
+    std::string data;
+    char buffer[65536];
+    while (data.size() < 4096) {
+        const ssize_t got = recv(saving, buffer, sizeof(buffer), 0);
+        if (got <= 0) {
+            break;
+        }
+        data.append(buffer, static_cast<size_t>(got));
+    }
+    CHECK(startsWith(data, "HTTP/1.1 200"));
+
+    // Meanwhile the page lists a folder and saves another file.
+    const auto started = std::chrono::steady_clock::now();
+    CHECK(startsWith(get(port, "/api/list?path=%2F"), "HTTP/1.1 200"));
+    CHECK(bodyOf(get(port, "/api/file?path=%2Fsmall.txt&download=1")) == "small");
+    CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(2));
+
+    // A second big download that its browser gives up on part way.
+    const int dropped = connectTo(port);
+    sendText(dropped, "GET /api/file?path=%2Fbig.bin&download=1 HTTP/1.1\r\n"
+                      "Host: 127.0.0.1\r\n\r\n");
+    CHECK(recv(dropped, buffer, sizeof(buffer), 0) > 0);
+    ::close(dropped);
+
+    // The first goes on to the end, every byte in place.
+    ssize_t got = 0;
+    while ((got = recv(saving, buffer, sizeof(buffer), 0)) > 0) {
+        data.append(buffer, static_cast<size_t>(got));
+    }
+    ::close(saving);
+    CHECK(bodyOf(data) == big);
+
+    for (int round = 0; round < 50 && working.load() != 0; ++round) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK_EQ(working.load(), 0);
+    std::lock_guard<std::mutex> hold(lock);
+    int whole = 0;
+    int broken = 0;
+    for (const net::Transfer &transfer : finished) {
+        CHECK(!transfer.upload);
+        whole += transfer.ok ? 1 : 0;
+        broken += transfer.ok ? 0 : 1;
+    }
+    CHECK_EQ(whole, 2);
+    CHECK_EQ(broken, 1);
+}
+
+TEST("remote server: a folder and a file come down as one ZIP")
+{
+    TempRoot root;
+    std::mutex lock;
+    std::vector<net::Transfer> finished;
+    net::FileSharing sharing;
+    sharing.root = root.path;
+    sharing.progress = [&](const net::Transfer &transfer) {
+        if (transfer.finished) {
+            std::lock_guard<std::mutex> hold(lock);
+            finished.push_back(transfer);
+        }
+    };
+    std::string big(200 * 1024 + 9, '\0');
+    for (size_t index = 0; index < big.size(); ++index) {
+        big[index] = static_cast<char>(index * 5 + index / 777);
+    }
+    CHECK(fs::makeDirectories(root.path + "/3ds/app/data"));
+    CHECK(fs::writeFile(root.path + "/3ds/app/app.3dsx", big));
+    CHECK(fs::writeFile(root.path + "/3ds/app/data/.secret", "s"));
+    CHECK(fs::writeFile(root.path + "/3ds/notes.txt", "notes"));
+    net::Receiver receiver;
+    std::string error;
+    CHECK(receiver.open(0, 0, 0, error));
+    receiver.shareFiles(sharing);
+    Serving serving(receiver);
+    const unsigned short port = receiver.webPort();
+
+    // Only things on the card, and not the card itself.
+    CHECK(startsWith(post(port, "/api/zip", "paths=%2F"), "HTTP/1.1 400"));
+    CHECK(startsWith(post(port, "/api/zip", "paths=%2Fmissing"), "HTTP/1.1 400"));
+    CHECK(startsWith(get(port, "/api/zip?id=nothing"), "HTTP/1.1 404"));
+
+    std::string response = post(port, "/api/zip", "paths=%2F3ds%2Fapp%0A%2F3ds%2Fnotes.txt");
+    CHECK(startsWith(response, "HTTP/1.1 200"));
+    const std::string body = bodyOf(response);
+    CHECK(body.find("\"name\":\"3ds.zip\"") != std::string::npos);
+    const size_t idAt = body.find("\"id\":\"") + 6;
+    const std::string id = body.substr(idAt, body.find('"', idAt) - idAt);
+
+    response = get(port, "/api/zip?id=" + id);
+    CHECK(startsWith(response, "HTTP/1.1 200"));
+    CHECK(response.find("Content-Type: application/zip") != std::string::npos);
+    CHECK(response.find("attachment; filename=\"3ds.zip\"") != std::string::npos);
+    const size_t length = response.find("Content-Length: ");
+    CHECK(length != std::string::npos);
+    const std::string zipped = bodyOf(response);
+    CHECK_EQ(zipped.size(), static_cast<size_t>(std::atol(response.c_str() + length + 16)));
+    // Once only.
+    CHECK(startsWith(get(port, "/api/zip?id=" + id), "HTTP/1.1 404"));
+
+    const std::string zipPath = root.path + "/../" + "3dsdl-test-out.zip";
+    CHECK(fs::writeFile(zipPath, zipped));
+    zip::Archive archive;
+    CHECK(zip::readArchive(zipPath, archive, error));
+    std::set<std::string> names;
+    for (const zip::Entry &entry : archive.entries) {
+        names.insert(entry.name);
+    }
+    CHECK(names == std::set<std::string>({"app/", "app/data/", "app/app.3dsx", "notes.txt"}));
+    struct Quiet : archives::Observer {
+        bool cancelRequested() override { return false; }
+        void onProgress(const archives::Progress &) override {}
+    } quiet;
+    const std::string out = root.path + "/unzipped/";
+    CHECK(fs::makeDirectories(out));
+    CHECK(zip::extract(zipPath, archive, out, archives::Options(), quiet).ok);
+    std::string back;
+    CHECK(fs::readFile(out + "app/app.3dsx", back) && back == big);
+    std::remove(zipPath.c_str());
+
+    std::lock_guard<std::mutex> hold(lock);
+    CHECK_EQ(finished.size(), static_cast<size_t>(1));
+    CHECK(finished.back().ok && !finished.back().upload);
+    CHECK_EQ(finished.back().name, std::string("3ds.zip"));
 }
 
 TEST("remote server: every request but the status poll counts as working")
