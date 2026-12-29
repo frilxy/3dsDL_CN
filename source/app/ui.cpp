@@ -11,9 +11,9 @@
 #include "units.hpp"
 
 #include "stb_image.h"
-#include "fontcache_3ds.h"
-#ifdef FONTCACHE_C2D_ABI
-#include "fontcache_c2d.h"
+#include "fontloader_3ds.h"
+#ifdef FONTLOADER_C2D_ABI
+#include "fontloader_c2d.h"
 #endif
 
 #include <algorithm>
@@ -166,30 +166,37 @@ void loadChineseFont()
 {
     const auto started = osGetTime();
     const auto linearBefore = linearSpaceFree();
-    const FontCacheOptions options = {"3dsdl", 0, FONTCACHE_ZH_HANS};
-    FontCacheReport report{};
-#ifdef FONTCACHE_C2D_ABI
+    const FontLoaderOptions options = {FONTLOADER_ZH_HANS, FONTLOADER_DEFAULT_BUFFER};
+    FontLoaderReport report{};
+#ifdef FONTLOADER_C2D_ABI
     constexpr const char *mode = "single";
-    appFont = fontcache_c2d_load(&options, &report);
+    appFont = fontloader_c2d_load(&options, &report);
 #else
     constexpr const char *mode = "copy";
-    const FontCacheData raw = fontcache_read_raw_ex(&options, &report);
+    const FontLoaderData raw = fontloader_read_raw_ex(&options, &report);
     if (raw.data) {
         appFont = C2D_FontLoadFromMem(raw.data, raw.size);
         std::free(raw.data);
+        if (!appFont) report.status = FONTLOADER_BIND_ERROR;
     }
 #endif
     if (appFont) C2D_FontSetFilter(appFont, GPU_LINEAR, GPU_LINEAR);
     const auto linearAfter = linearSpaceFree();
-    logging::info("font.load", {{"source", fontcache_source_name(report.source)},
+    // NULL selects Citro2D's default font. Record that choice separately from
+    // the loader error, using only the application's existing session log.
+    char mount[11];
+    std::snprintf(mount, sizeof(mount), "0x%08lX", static_cast<unsigned long>(
+        static_cast<uint32_t>(report.mount_result)));
+    logging::info("font.load", {{"source", appFont ? "nand" : "fallback"},
                                 {"mode", mode},
-                                {"request", fontcache_status_name(report.request)},
-                                {"cache", fontcache_status_name(report.cache)},
-                                {"title", fontcache_status_name(report.title)},
-                                {"save", fontcache_status_name(report.save)},
-                                {"log", fontcache_status_name(report.log)},
+                                {"status", fontloader_status_name(report.status)},
                                 {"renderer", appFont ? "cn" : "system"},
-                                {"bytes", std::to_string(appFont ? report.requested : 0)},
+                                {"buffer", std::to_string(report.buffer_size)},
+                                {"bytes", std::to_string(report.font_size)},
+                                {"packed", std::to_string(report.compressed_size)},
+                                {"mount", mount},
+                                {"fileErr", std::to_string(report.file_error)},
+                                {"allocErr", std::to_string(report.allocation_result)},
                                 {"linearBefore", std::to_string(linearBefore)},
                                 {"linearAfter", std::to_string(linearAfter)},
                                 {"ms", std::to_string(osGetTime() - started)}});
@@ -1067,7 +1074,7 @@ bool init()
         return false;
     }
 
-    // 3DFC mounts its own title, independent of the application's RomFS.
+    // 3DFL reads its NAND title independently of the application's RomFS.
     loadChineseFont();
     loadFontMetrics();
     prepareAscii();
@@ -1121,8 +1128,8 @@ void shutdown()
     // The queued draw may still reference the font's linear allocation until
     // the render queue shuts down. libctru's linear pool is still available.
     if (appFont != nullptr) {
-#ifdef FONTCACHE_C2D_ABI
-        fontcache_c2d_free(appFont);
+#ifdef FONTLOADER_C2D_ABI
+        fontloader_c2d_free(appFont);
 #else
         C2D_FontFree(appFont);
 #endif

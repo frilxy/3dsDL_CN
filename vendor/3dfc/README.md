@@ -1,1 +1,0 @@
-Vendored from [3DS Font Cache 1.1.0](https://github.com/frilxy/3ds-font-cache/tree/b9a7d9442601260ed26ebc34bd6c80a1c373e24e). `include/`, `source/`, `adapters/citro2d/`, `LICENSE` and `VERSION` are unmodified. The core is MIT; retain the adapter's `LICENSE.citro2d` (zlib). No runtime fonts are bundled. Update as one unit, check the installed Citro2D ABI and perform a clean build.

@@ -13,17 +13,17 @@ include $(DEVKITARM)/3ds_rules
 TARGET          := 3dsDL
 BUILD           := build
 SOURCES         := source/app source/core source/net source/quirc source/stb \
-                   source/qrcodegen vendor/3dfc/source
-# Only use the 3DFC zero-copy adapter for audited Citro2D layouts. Resolve
+                   source/qrcodegen vendor/3dfl/source
+# Only use the 3DFL zero-copy adapter for audited Citro2D layouts. Resolve
 # the package once in the outer make and pass the decision to the build dir.
 ifneq ($(BUILD),$(notdir $(CURDIR)))
 C2D_PACKAGE := $(word 2,$(shell dkp-pacman -Q citro2d 2>/dev/null))
 export FONT_ABI := $(if $(filter 1.7.0-%,$(C2D_PACKAGE)),10700,$(if $(filter 1.6.0-%,$(C2D_PACKAGE)),10600))
 endif
 ifneq ($(strip $(FONT_ABI)),)
-SOURCES += vendor/3dfc/adapters/citro2d
+SOURCES += vendor/3dfl/adapters/citro2d
 endif
-INCLUDES        := $(SOURCES) vendor/3dfc/include
+INCLUDES        := $(SOURCES) vendor/3dfl/include
 ROMFS           := romfs
 
 APP_VERSION     := $(strip $(shell cat $(TOPDIR)/VERSION))
@@ -39,7 +39,7 @@ CFLAGS    += $(INCLUDE) -D__3DS__ -DAPP_VERSION=\"$(APP_VERSION)\" -Wno-psabi
 # Test builds add defines here, e.g. make EXTRA_DEFINES=-DTHREEDSDL_FAULTS.
 CFLAGS    += $(EXTRA_DEFINES)
 ifneq ($(strip $(FONT_ABI)),)
-CFLAGS    += -DFONTCACHE_C2D_ABI=$(FONT_ABI)
+CFLAGS    += -DFONTLOADER_C2D_ABI=$(FONT_ABI)
 endif
 CXXFLAGS  := $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++17
 ASFLAGS   := -g $(ARCH)

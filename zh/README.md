@@ -48,7 +48,7 @@ python3 scripts/zh/extract.py --gap=4 --dirs <上游目录> <已汉化目录> > 
 
 ## 版本号
 
-`zh/VERSION_SUFFIX` 在实验分支为 `cn-rc.3`，由 `apply.py` 加到 `VERSION` 之后。正式版使用 `cn`：
+`zh/VERSION_SUFFIX` 在实验分支为 `cn-rc.4`，由 `apply.py` 加到 `VERSION` 之后。正式版使用 `cn`：
 **上游版本 + 语种后缀，不带序号**。上游升到 0.9.1 就是 `0.9.1-cn`，不需要手改。
 
 `scripts/version.sh` 认这个不带数字的 `cn` 标签，按预发布的最高序号 14 编码成 CIA 版本。
@@ -71,13 +71,12 @@ python3 scripts/zh/extract.py --gap=4 --dirs <上游目录> <已汉化目录> > 
 
 CI 的 `zh.yml` 会自动做这一步。
 
-## 共享简中字库（RC3）
+## NAND 简中字库直读（RC4）
 
-CIA 和 3DSX 使用 [3DFC 1.1.0](https://github.com/frilxy/3ds-font-cache)，沿用 RC2 的 v1 缓存，无需删除。启动时仅加载一次，包内不含字库。构建时识别到 Citro2D 1.6.0 / 1.7.0 才启用单缓冲，直接从线性内存绘制并由 `fontcache_c2d_free` 释放。未知版本保留公开 API 复制路径。更换工具链后请清理构建目录再编译。
+CIA 和 3DSX 使用 [3DFL 2.0.0](https://github.com/frilxy/3ds-font-loader)。每次启动只读挂载 NAND 标题 `0004009B00014102`，不检查当前共享字体的语言或覆盖率。默认 128 KiB 临时缓冲，内存紧张时自动缩小。包内不含字体，不读取、迁移或清理旧 NSC1 / 3DFC 文件，也不生成独立字库日志。标题缺失、权限不足或导入失败时才回退系统字体，此时可能缺字。
 
-- `sdmc:/3ds/3dfc/cache/zh-Hans.3dfc`：跨应用共享的简中字库。首次提取需要可访问本机标题 `0004009B00014102`。不读取、迁移或删除旧 NSC1 文件，因此不能直接复用旧版 NSUI VC 的根目录缓存。
-- `sdmc:/3ds/3dfc/logs/3dsdl.log`：3DFC 最近一次加载的诊断信息，含挂载结果、CRC 和保存状态。
-- `sdmc:/3ds/3dsDL/log.txt`：`font.load` 另外记录 Citro2D 最终是否使用中文字体。`renderer=system` 表示回退，可能缺字。`source=title` 且 `save=ok` 表示已建立缓存，第二次应为 `source=cache`。
+- `sdmc:/3ds/3dsDL/log.txt`：应用原有日志中的 `font.load` 记录 `source=nand` 或 `fallback`、渲染结果、加载状态、挂载结果、文件和内存错误、实际缓冲及字库大小。每次正常启动都应为 `source=nand`、`status=ok`、`renderer=cn`。
+- 仅 Citro2D 1.6.0 / 1.7.0 使用 `fontloader_c2d_load` 和 `fontloader_c2d_free`，其他版本走公开 API。更换工具链后请清理构建目录再编译。
 - `mode=single` 为单缓冲，`mode=copy` 为兼容路径。`linearBefore`、`linearAfter` 为加载前后线性池剩余字节，不是整个进程的峰值；`ms` 包括字库加载及渲染绑定。
 
 ## 发布说明

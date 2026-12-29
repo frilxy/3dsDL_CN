@@ -3,11 +3,11 @@
 // (147b02aae021da61b1f620446ad2892ecc45411e). See LICENSE.citro2d.
 // Modified: wrap an already relocated font, own its linear allocation, and
 // keep the descriptor array inline with our handle. No upstream symbols replaced.
-#include "fontcache_c2d.h"
+#include "fontloader_c2d.h"
 #include "../../source/bridge.h"
 #include <stdlib.h>
 
-#if !defined(FONTCACHE_C2D_ABI) || (FONTCACHE_C2D_ABI != 10700 && FONTCACHE_C2D_ABI != 10600)
+#if !defined(FONTLOADER_C2D_ABI) || (FONTLOADER_C2D_ABI != 10700 && FONTLOADER_C2D_ABI != 10600)
 #error "Only audited Citro2D 1.6.0 (10600) and 1.7.0 (10700) are supported"
 #endif
 
@@ -24,10 +24,10 @@ typedef struct {
     C3D_Tex sheets[];
 } BoundFont;
 
-static FontCacheStatus bind_font(CFNT_s *cfnt, void *context) {
+static FontLoaderStatus bind_font(CFNT_s *cfnt, void *context) {
     const TGLP_s *g = cfnt->finf.tglp;
     BoundFont *owned = calloc(1, sizeof *owned + g->nSheets * sizeof(C3D_Tex));
-    if (!owned) return FONTCACHE_ALLOC_ERROR;
+    if (!owned) return FONTLOADER_ALLOC_ERROR;
     owned->handle.cfnt = cfnt;
     owned->handle.glyphSheets = owned->sheets;
     owned->handle.textScale = 30.0f / g->cellHeight;
@@ -42,16 +42,16 @@ static FontCacheStatus bind_font(CFNT_s *cfnt, void *context) {
         C3D_TexSetWrap(t, GPU_CLAMP_TO_BORDER, GPU_CLAMP_TO_BORDER);
     }
     *(C2D_Font *)context = &owned->handle;
-    return FONTCACHE_OK;
+    return FONTLOADER_OK;
 }
 
-C2D_Font fontcache_c2d_load(const FontCacheOptions *o, FontCacheReport *r) {
+C2D_Font fontloader_c2d_load(const FontLoaderOptions *o, FontLoaderReport *r) {
     C2D_Font result = NULL;
-    fc_bind_linear(o, r, bind_font, &result);
+    fl_bind_linear(o, r, bind_font, &result);
     return result;
 }
 
-void fontcache_c2d_free(C2D_Font font) {
+void fontloader_c2d_free(C2D_Font font) {
     if (!font) return;
     linearFree(font->cfnt);
     free((BoundFont *)font);

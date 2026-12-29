@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Experimental builds read the shared NSC1 cache rather than bundling a font.
+      # 3DFL reads the installed NAND font; no bundled font or SD cache.
       - name: Build
         run: |
           set -eu
