@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include <3ds.h>
-#include "fontcache_3ds.h"
+#include "bridge.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,7 +32,7 @@ static int valid_id(const char *s) {
     return 1;
 }
 
-static void write_log(const FontCacheOptions *o, FontCacheReport *r, int raw) {
+static void write_log(const FontCacheOptions *o, FontCacheReport *r, const char *api) {
     if (o->flags & FONTCACHE_NO_LOG) return;
     char automatic[17] = "default";
     const char *id = o->app_id;
@@ -58,7 +58,7 @@ static void write_log(const FontCacheOptions *o, FontCacheReport *r, int raw) {
         "[cache]\nread=%s\nerrno=%d\nbackup=%d\nsave=%s\nsave_errno=%d\n"
         "[title]\nread=%s\nmount_rc=0x%08lX\nerrno=%d\n"
         "[result]\nrequest=%s\nsource=%s\nrequested_bytes=%lu\nelapsed_ms=%lu\n",
-        FONTCACHE_VERSION, FONTCACHE_FORMAT, id, raw ? "raw" : "libctru",
+        FONTCACHE_VERSION, FONTCACHE_FORMAT, id, api,
         spec ? spec->tag : "unsupported", (unsigned long long)(spec ? spec->title_id : 0),
         fontcache_status_name(r->cache), r->cache_errno, r->recovered,
         fontcache_status_name(r->save), r->save_errno, fontcache_status_name(r->title),
@@ -72,7 +72,7 @@ static void write_log(const FontCacheOptions *o, FontCacheReport *r, int raw) {
 }
 
 static FontCacheData load(const FontCacheOptions *options, FontCacheReport *report,
-                          CFNT_s **mapped) {
+                          CFNT_s **mapped, FcBind bind, void *context) {
     const FontCacheOptions defaults = {0};
     const FontCacheOptions *o = options ? options : &defaults;
     FontCacheReport local;
@@ -97,17 +97,31 @@ static FontCacheData load(const FontCacheOptions *options, FontCacheReport *repo
         *mapped = (CFNT_s *)data.data;
         fontFixPointers(*mapped);
         (*mapped)->signature = 0x554e4643u; // CFNU
-    } else if (mapped && r->request == FONTCACHE_OK && !(o->flags & FONTCACHE_CACHE_ONLY)) {
+        if (bind) {
+            r->request = bind(*mapped, context);
+            if (r->request != FONTCACHE_OK) {
+                linearFree(*mapped);
+                *mapped = NULL;
+                r->source = FONTCACHE_NONE;
+            }
+            data = (FontCacheData){0}; // transferred or released, never returned
+        }
+    } else if (mapped && !bind && r->request == FONTCACHE_OK && !(o->flags & FONTCACHE_CACHE_ONLY)) {
         *mapped = fontGetSystemFont();
         if (*mapped) r->source = FONTCACHE_SYSTEM;
     }
     r->elapsed_ms = (uint32_t)(osGetTime() - start);
-    write_log(o, r, !mapped);
+    write_log(o, r, bind ? "citro2d" : mapped ? "libctru" : "raw");
     return data;
 }
 
+void fc_bind_linear(const FontCacheOptions *o, FontCacheReport *r, FcBind bind, void *context) {
+    CFNT_s *mapped = NULL;
+    load(o, r, &mapped, bind, context);
+}
+
 FontCacheData fontcache_read_raw_ex(const FontCacheOptions *o, FontCacheReport *r) {
-    return load(o, r, NULL);
+    return load(o, r, NULL, NULL, NULL);
 }
 FontCacheData fontcache_read_raw(void) { return fontcache_read_raw_ex(NULL, NULL); }
 
@@ -115,7 +129,7 @@ FontCache3DS fontcache_open_ex(const FontCacheOptions *o, FontCacheReport *r) {
     FontCacheReport local;
     if (!r) r = &local;
     FontCache3DS result = {0};
-    load(o, r, &result.font);
+    load(o, r, &result.font, NULL, NULL);
     result.source = r->source;
     return result;
 }

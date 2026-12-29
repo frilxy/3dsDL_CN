@@ -7,36 +7,62 @@
 
 static uint32_t HALF(const uint8_t *p) { return p[0] | ((uint32_t)p[1] << 8); }
 static uint32_t WORD(const uint8_t *p) { return HALF(p) | (HALF(p+2) << 16); }
+
+typedef struct {
+    FILE *stream;
+    FcScratch scratch;
+    size_t pos, end;
+} LzInput;
+
+static inline int next_byte(LzInput *in) {
+    if (in->pos == in->end) {
+        in->end = fread(in->scratch.data, 1, in->scratch.capacity, in->stream);
+        in->pos = 0;
+        if (!in->end) return EOF;
+    }
+    return in->scratch.data[in->pos++];
+}
+
 // LZ11: use the output itself as the sliding window (including overlap).
-static int unpack(FILE *in, uint8_t *dst, uint32_t size) {
+static int decode(LzInput *in, uint8_t *dst, uint32_t size) {
     uint32_t pos = 0;
     while (pos < size) {
-        int flags = fgetc(in);
+        int flags = next_byte(in);
         if (flags < 0) return 0;
         for (int mask = 128; mask && pos < size; mask >>= 1) {
-            int a = fgetc(in);
+            int a = next_byte(in);
             if (a < 0) return 0;
             if (!(flags & mask)) { dst[pos++] = a; continue; }
             uint32_t len = (a >> 4) + 1;
             if (len <= 2) {
-                int b = fgetc(in);
+                int b = next_byte(in);
                 if (b < 0) return 0;
                 uint32_t v = ((a & 15) << 8) | b;
                 if (len == 2) {
-                    int c = fgetc(in);
+                    int c = next_byte(in);
                     if (c < 0) return 0;
                     v = (v << 8) | c;
                 }
                 len = (v >> 4) + (len == 1 ? 17 : 273);
                 a = v;
             }
-            int lo = fgetc(in);
+            int lo = next_byte(in);
             uint32_t back = ((a & 15) << 8) + lo + 1;
             if (lo < 0 || back > pos || len > size - pos) return 0;
             while (len--) { dst[pos] = dst[pos - back]; pos++; }
         }
     }
     return 1;
+}
+
+static int unpack(FILE *stream, uint8_t *dst, uint32_t size) {
+    LzInput in;
+    in.stream = stream;
+    in.pos = in.end = 0;
+    fc_scratch_init(&in.scratch);
+    int ok = decode(&in, dst, size);
+    fc_scratch_free(&in.scratch);
+    return ok;
 }
 
 int fc_valid(const uint8_t *p, uint32_t size) {

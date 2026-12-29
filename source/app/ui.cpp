@@ -12,6 +12,9 @@
 
 #include "stb_image.h"
 #include "fontcache_3ds.h"
+#ifdef FONTCACHE_C2D_ABI
+#include "fontcache_c2d.h"
+#endif
 
 #include <algorithm>
 #include <optional>
@@ -32,7 +35,7 @@ constexpr size_t MaxObjects = 8192;
 C3D_RenderTarget *topTarget = nullptr;
 C3D_RenderTarget *bottomTarget = nullptr;
 C2D_TextBuf textBuffer = nullptr;
-// Citro2D owns the relocated copy. Never retry a missing title per frame.
+// Loaded once. The release function must match the selected import path.
 C2D_Font appFont = nullptr;
 bool closing = false;
 bool onBottom = false;
@@ -162,22 +165,33 @@ void loadFontMetrics()
 void loadChineseFont()
 {
     const auto started = osGetTime();
+    const auto linearBefore = linearSpaceFree();
     const FontCacheOptions options = {"3dsdl", 0, FONTCACHE_ZH_HANS};
     FontCacheReport report{};
+#ifdef FONTCACHE_C2D_ABI
+    constexpr const char *mode = "single";
+    appFont = fontcache_c2d_load(&options, &report);
+#else
+    constexpr const char *mode = "copy";
     const FontCacheData raw = fontcache_read_raw_ex(&options, &report);
     if (raw.data) {
         appFont = C2D_FontLoadFromMem(raw.data, raw.size);
         std::free(raw.data);
     }
+#endif
     if (appFont) C2D_FontSetFilter(appFont, GPU_LINEAR, GPU_LINEAR);
-    // 3DFC reports the raw bytes; only the app knows whether GPU import worked.
-    logging::info("font.load", {{"source", fontcache_source_name(raw.source)},
+    const auto linearAfter = linearSpaceFree();
+    logging::info("font.load", {{"source", fontcache_source_name(report.source)},
+                                {"mode", mode},
+                                {"request", fontcache_status_name(report.request)},
                                 {"cache", fontcache_status_name(report.cache)},
                                 {"title", fontcache_status_name(report.title)},
                                 {"save", fontcache_status_name(report.save)},
                                 {"log", fontcache_status_name(report.log)},
                                 {"renderer", appFont ? "cn" : "system"},
-                                {"bytes", std::to_string(raw.size)},
+                                {"bytes", std::to_string(appFont ? report.requested : 0)},
+                                {"linearBefore", std::to_string(linearBefore)},
+                                {"linearAfter", std::to_string(linearAfter)},
                                 {"ms", std::to_string(osGetTime() - started)}});
 }
 
@@ -1100,14 +1114,20 @@ void shutdown()
     }
     if (textBuffer != nullptr) {
         C2D_TextBufDelete(textBuffer);
-        if (appFont != nullptr) {
-            C2D_FontFree(appFont);
-            appFont = nullptr;
-        }
         textBuffer = nullptr;
     }
     C2D_Fini();
     C3D_Fini();
+    // The queued draw may still reference the font's linear allocation until
+    // the render queue shuts down. libctru's linear pool is still available.
+    if (appFont != nullptr) {
+#ifdef FONTCACHE_C2D_ABI
+        fontcache_c2d_free(appFont);
+#else
+        C2D_FontFree(appFont);
+#endif
+        appFont = nullptr;
+    }
     topTarget = nullptr;
     bottomTarget = nullptr;
 }

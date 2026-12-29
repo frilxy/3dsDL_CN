@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define FONTCACHE_VERSION "1.0.0"
+#define FONTCACHE_VERSION "1.1.0"
 #define FONTCACHE_FORMAT 1u
 #define FONTCACHE_HEADER_SIZE 32u
 #define FONTCACHE_ROOT "sdmc:/3ds/3dfc"

@@ -24,18 +24,26 @@ const char *fontcache_source_name(FontCacheSource source) {
     return (unsigned)source < sizeof names / sizeof *names ? names[source] : "unknown";
 }
 
-// CRC-32/ISO-HDLC (ZIP), four bits per step; only 64 bytes of constants.
+// One lookup per byte by default. Tiny builds can retain the 64-byte table.
 uint32_t fontcache_crc32(const void *data, size_t n) {
     static const uint32_t table[] = {
+#ifdef FONTCACHE_SMALL_CRC
         0,0x1db71064,0x3b6e20c8,0x26d930ac,0x76dc4190,0x6b6b51f4,0x4db26158,0x5005713c,
         0xedb88320,0xf00f9344,0xd6d6a3e8,0xcb61b38c,0x9b64c2b0,0x86d3d2d4,0xa00ae278,0xbdbdf21c
+#else
+#include "crc32_table.inc"
+#endif
     };
     const uint8_t *p = data;
     uint32_t v = UINT32_MAX;
     while (n--) {
         v ^= *p++;
+#ifdef FONTCACHE_SMALL_CRC
         v = (v >> 4) ^ table[v & 15];
         v = (v >> 4) ^ table[v & 15];
+#else
+        v = (v >> 8) ^ table[v & 255];
+#endif
     }
     return ~v;
 }
@@ -82,15 +90,18 @@ static int staged(const char *tmp, const uint8_t *h, FontCacheData font) {
     if (fclose(f) || !ok) return 0;
     f = fopen(tmp, "rb");
     if (!f) return 0;
-    uint8_t buf[1024];
-    ok = fread(buf, 1, FONTCACHE_HEADER_SIZE, f) == FONTCACHE_HEADER_SIZE &&
-         !memcmp(buf, h, FONTCACHE_HEADER_SIZE);
+    uint8_t header_bytes[FONTCACHE_HEADER_SIZE];
+    ok = fread(header_bytes, 1, sizeof header_bytes, f) == sizeof header_bytes &&
+         !memcmp(header_bytes, h, sizeof header_bytes);
+    FcScratch buf;
+    fc_scratch_init(&buf);
     for (uint32_t pos = 0; ok && pos < font.size; ) {
         size_t n = font.size-pos;
-        if (n > sizeof buf) n = sizeof buf;
-        ok = fread(buf, 1, n, f) == n && !memcmp(buf, font.data+pos, n);
+        if (n > buf.capacity) n = buf.capacity;
+        ok = fread(buf.data, 1, n, f) == n && !memcmp(buf.data, font.data+pos, n);
         pos += n;
     }
+    fc_scratch_free(&buf);
     ok = ok && fgetc(f) == EOF && !ferror(f);
     return fclose(f) == 0 && ok;
 }
