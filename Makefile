@@ -13,8 +13,8 @@ include $(DEVKITARM)/3ds_rules
 TARGET          := 3dsDL
 BUILD           := build
 SOURCES         := source/app source/core source/net source/quirc source/stb \
-                   source/qrcodegen vendor/cnfont/source
-INCLUDES        := $(SOURCES) vendor/cnfont/include
+                   source/qrcodegen vendor/3dfc/source
+INCLUDES        := $(SOURCES) vendor/3dfc/include
 ROMFS           := romfs
 
 APP_VERSION     := $(strip $(shell cat $(TOPDIR)/VERSION))

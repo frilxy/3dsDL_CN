@@ -1,18 +1,12 @@
 // SPDX-License-Identifier: MIT
-// Portable format support, derived from NSUI-Exp-cn v0.1.0-cn-rc.1.
-#include "cnfont.h"
+// Portable CFNT validation and LZ11 decoder derived from NSUI-Exp-cn.
+#include "internal.h"
 #include <string.h>
 
 #define CFNT 0x544e4643u
-#define LIMIT (4u * 1024u * 1024u)
-#define MAGIC 0x3143534eu /* NSC1 */
 
 static uint32_t HALF(const uint8_t *p) { return p[0] | ((uint32_t)p[1] << 8); }
 static uint32_t WORD(const uint8_t *p) { return HALF(p) | (HALF(p+2) << 16); }
-static void put(uint8_t *p, uint32_t value) {
-    for (unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(value >> (8*i));
-}
-
 // LZ11: use the output itself as the sliding window (including overlap).
 static int unpack(FILE *in, uint8_t *dst, uint32_t size) {
     uint32_t pos = 0;
@@ -45,14 +39,8 @@ static int unpack(FILE *in, uint8_t *dst, uint32_t size) {
     return 1;
 }
 
-static uint32_t checksum(const uint8_t *p, uint32_t n) {
-    uint32_t v = 2166136261u;
-    while (n--) v = (v ^ *p++) * 16777619u;
-    return v;
-}
-
-static int valid(const uint8_t *p, uint32_t size) {
-    if (!p || size < 128 || size > LIMIT || WORD(p) != CFNT || WORD(p+4) != 0x14feff || WORD(p+8) != 0x3000000 ||
+int fc_valid(const uint8_t *p, uint32_t size) {
+    if (!p || size < 128 || size > FC_LIMIT || WORD(p) != CFNT || WORD(p+4) != 0x14feff || WORD(p+8) != 0x3000000 ||
         WORD(p+12) != size || WORD(p+20) != 0x464e4946) return 0;
     // Follow the same block chain as ResFont. Each link points eight bytes
     // past its block header. Only accept the stock FINF/TGLP/CWDH/CMAP layout.
@@ -72,7 +60,7 @@ static int valid(const uint8_t *p, uint32_t size) {
             uint32_t sheet = WORD(b+12), sheets = HALF(b+16), off = WORD(b+28);
             uint32_t cols = HALF(b+20), rows = HALF(b+22);
             if (off < at+32 || off > at+n || !sheet || !sheets || sheets > 256 ||
-                !cols || !rows || cols > 256 || rows > 256 || sheet > LIMIT ||
+                !cols || !rows || cols > 256 || rows > 256 || sheet > FC_LIMIT ||
                 sheets*sheet > at+n-off) return 0;
             glyphs = cols*rows*sheets;
             uint32_t alt = HALF(p+30);
@@ -105,69 +93,37 @@ static int valid(const uint8_t *p, uint32_t size) {
     return at == size && blocks >= 4 && !width && !map;
 }
 
-static CnFont read_font(const CnFontIO *io, FILE *in, int cached) {
-    CnFont empty = {0};
+FontCacheData fc_read_source(const FontCacheIO *io, FILE *in, FontCacheReport *r) {
+    FontCacheData empty = {0};
     uint8_t header[16];
-    size_t have = 0;
     uint32_t n;
-    int packed = 0;
-    if (cached) {
-        if (fread(header, 1, 12, in) != 12 || WORD(header) != MAGIC) return empty;
-        n = WORD(header+4);
+    r->title = FONTCACHE_HEADER_ERROR;
+    if (fread(header, 1, 4, in) != 4) return empty;
+    int packed = header[0] == 0x11;
+    if (packed) {
+        n = WORD(header) >> 8;
+        if (!n) {
+            if (fread(header, 1, 4, in) != 4) return empty;
+            n = WORD(header);
+        }
     } else {
-        if (fread(header, 1, 4, in) != 4) return empty;
-        if (WORD(header) == CFNT) {
-            if (fread(header+4, 1, 12, in) != 12) return empty;
-            have = 16;
-            n = WORD(header+12);
-        } else if (header[0] == 0x11) {
-            packed = 1;
-            n = WORD(header) >> 8;
-            if (!n) {
-                if (fread(header, 1, 4, in) != 4) return empty;
-                n = WORD(header);
-            }
-        } else return empty;
+        if (WORD(header) != CFNT || fread(header+4, 1, 12, in) != 12) return empty;
+        n = WORD(header+12);
     }
-    if (n < 128 || n > LIMIT) return empty;
+    r->title = FONTCACHE_SIZE_ERROR;
+    if (n < 128 || n > FC_LIMIT) return empty;
+    r->requested = n;
     uint8_t *data = io->alloc(n);
-    if (!data) return empty;
-    if (have) memcpy(data, header, have);
-    int ok = packed ? unpack(in, data, n) : fread(data+have, 1, n-have, in) == n-have;
-    if (!ok || ferror(in) || !valid(data, n) || (cached && checksum(data, n) != WORD(header+8))) {
-        io->release(data);
-        return empty;
+    if (!data) { r->title = FONTCACHE_ALLOC_ERROR; return empty; }
+    if (!packed) memcpy(data, header, 16);
+    int ok = packed ? unpack(in, data, n) : fread(data+16, 1, n-16, in) == n-16;
+    if (ferror(in) || (!packed && !ok)) r->title = FONTCACHE_READ_ERROR;
+    else if (!ok) r->title = FONTCACHE_LZ11_ERROR;
+    else if (!fc_valid(data, n)) r->title = FONTCACHE_CFNT_ERROR;
+    else {
+        r->title = FONTCACHE_OK;
+        return (FontCacheData){data, n, FONTCACHE_TITLE};
     }
-    return (CnFont){data, n, cached ? CNFONT_HIT : CNFONT_VOLATILE};
-}
-
-static int store(const char *path, CnFont font) {
-    FILE *fp = fopen(path, "wb");
-    if (!fp) return 0;
-    uint8_t header[12] = {0};
-    // An interrupted write has no valid header. Never write relocated pointers.
-    int ok = fwrite(header, 1, 12, fp) == 12 &&
-             fwrite(font.data, 1, font.size, fp) == font.size && !fflush(fp);
-    put(header, MAGIC);
-    put(header+4, font.size);
-    put(header+8, checksum(font.data, font.size));
-    ok = ok && !fseek(fp, 0, SEEK_SET) && fwrite(header, 1, 12, fp) == 12;
-    return fclose(fp) == 0 && ok;
-}
-
-CnFont cnfont_load(const CnFontIO *io, const char *cache_path) {
-    CnFont font = {0};
-    if (!io || !io->alloc || !io->release) return font;
-    FILE *in = cache_path ? fopen(cache_path, "rb") : NULL;
-    if (in) {
-        font = read_font(io, in, 1);
-        fclose(in);
-        if (font.data) return font;
-    }
-    in = io->open_source ? io->open_source(io->context) : NULL;
-    if (!in) return font;
-    font = read_font(io, in, 0);
-    fclose(in);
-    if (font.data && cache_path && store(cache_path, font)) font.source = CNFONT_CREATED;
-    return font;
+    io->release(data);
+    return empty;
 }

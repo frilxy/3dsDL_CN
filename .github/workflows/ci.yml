@@ -44,6 +44,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The fork uses a fourth version component. Reuse only its CIA version
+      # rules for this job, leaving the upstream English UI and tests intact.
+      - name: Apply the fork's version rules for four-part builds
+        run: |
+          python3 - <<'PY'
+          from scripts.zh.apply import ROOT, load
+          if (ROOT / 'VERSION').read_text().strip().count('.') == 3:
+              script = ROOT / 'scripts/version.sh'
+              text = script.read_text()
+              for path, old, new in load():
+                  if path == 'scripts/version.sh':
+                      text = text.replace(old, new)
+              script.write_text(text)
+          PY
       - name: Build with the pinned toolchain
         run: ./scripts/build.sh
         env:

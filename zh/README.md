@@ -48,7 +48,7 @@ python3 scripts/zh/extract.py --gap=4 --dirs <上游目录> <已汉化目录> > 
 
 ## 版本号
 
-`zh/VERSION_SUFFIX` 里是 `cnwithfont`（自带字库的版本带这个后缀），`apply.py` 把 `VERSION` 写成 `0.9.1-cnwithfont`：
+`zh/VERSION_SUFFIX` 在实验分支为 `cn-rc.2`，由 `apply.py` 加到 `VERSION` 之后。正式版使用 `cn`：
 **上游版本 + 语种后缀，不带序号**。上游升到 0.9.1 就是 `0.9.1-cn`，不需要手改。
 
 `scripts/version.sh` 认这个不带数字的 `cn` 标签，按预发布的最高序号 14 编码成 CIA 版本。
@@ -71,25 +71,18 @@ python3 scripts/zh/extract.py --gap=4 --dirs <上游目录> <已汉化目录> > 
 
 CI 的 `zh.yml` 会自动做这一步。
 
-## 内置字库
+## 共享简中字库（RC2）
 
-`romfs/hanfont.bcfnt` 是神游国行主机的系统共享字库（`cbf_zh-Hans-CN`），
-取自 [dnasdw/SharedFontTool](https://github.com/dnasdw/SharedFontTool) 的分发件。
+CIA 与 3DSX 均使用 [3DFC 1.0.0](https://github.com/frilxy/3ds-font-cache) 的原始 CFNT 接口，启动时加载一次，由 Citro2D 导入，随后释放临时副本。包内不含字库。
 
-`ui.cpp` 在 romfs 挂载后用它 `C2D_FontLoad`，度量与绘制都改走这份字库，所以
-主机字库没有的汉字也能显示。加载失败时回退系统字库，不会白屏。
+- `sdmc:/3ds/3dfc/cache/zh-Hans.3dfc`：跨应用共享的简中字库。首次提取需要可访问本机标题 `0004009B00014102`。不读取、迁移或删除旧 NSC1 文件，因此不能直接复用旧版 NSUI VC 的根目录缓存。
+- `sdmc:/3ds/3dfc/logs/3dsdl.log`：3DFC 最近一次加载的诊断信息，含挂载结果、CRC 和保存状态。
+- `sdmc:/3ds/3dsDL/log.txt`：`font.load` 另外记录 Citro2D 最终是否使用中文字体。`renderer=system` 表示回退，可能缺字。`source=title` 且 `save=ok` 表示已建立缓存，第二次应为 `source=cache`。
 
 ## 发布说明
 
 `.github/zh-release-notes.md` 是每个版本共用的正文模板，**发版前必须改写**成这一版
 的改动，否则 Release 会挂着上一版的说明。
-
-## 只有一个包
-
-内置字库是主机自带的 **Noto Sans CN**（OFL 开源字体，从共享字库标题
-`0004009B/00014002` 取出，LZ11 解压后作为 `romfs/hanfont.bcfnt`），所以不再
-分“带字库 / 不带字库”两个版本：`zh/VERSION_SUFFIX` 恒为 `cn`，CI 只构建一次，
-发布一个 CIA。
 
 ## 上游更新后
 

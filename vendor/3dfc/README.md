@@ -1,0 +1,1 @@
+Vendored from [3DS Font Cache 1.0.0](https://github.com/frilxy/3ds-font-cache/tree/2723f48910d1525b7094cf145738881a50e64cd0) (MIT). `include/`, `source/`, `LICENSE` and `VERSION` are unmodified. No runtime fonts are bundled. Keep this directory in sync as one unit when updating the dependency.

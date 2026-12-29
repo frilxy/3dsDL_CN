@@ -1,1 +1,0 @@
-Vendored from [frilxy/3ds-cn-font-cache](https://github.com/frilxy/3ds-cn-font-cache/tree/fc1646048fe38bd2d5d48cfdd52e8088ce1c21e9) at `fc16460` (MIT). The C sources, headers and license are unmodified. This keeps the existing offline source build independent of Git submodule checkout.

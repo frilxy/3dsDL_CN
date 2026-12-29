@@ -6,6 +6,7 @@
 #include "favorites.hpp"
 #include "file_ops.hpp"
 #include "file_types.hpp"
+#include "fontcache.h"
 #include "fs_util.hpp"
 #include "installer.hpp"
 #include "library.hpp"
@@ -853,7 +854,7 @@ void App::startIndexLoad()
         this, "index");
     if (indexLoader_ == nullptr) {
         loadingIndex_.reset(); // starts empty instead
-        if (const char *path = ui::changedFontCache()) sdChanged(path);
+        sdChanged(FONTCACHE_ROOT);
     }
 }
 
@@ -868,7 +869,8 @@ void App::pollIndex()
     // Anything read this run wins over the last run's answer.
     fileIndex_.adopt(std::move(*loadingIndex_));
     loadingIndex_.reset();
-    if (const char *path = ui::changedFontCache()) sdChanged(path);
+    // Startup can create cache subdirectories and always attempts a log write.
+    sdChanged(FONTCACHE_ROOT);
 }
 
 void App::saveIndex()

@@ -11,7 +11,7 @@
 #include "units.hpp"
 
 #include "stb_image.h"
-#include "cnfont_3ds.h"
+#include "fontcache_3ds.h"
 
 #include <algorithm>
 #include <optional>
@@ -34,7 +34,6 @@ C3D_RenderTarget *bottomTarget = nullptr;
 C2D_TextBuf textBuffer = nullptr;
 // Citro2D owns the relocated copy. Never retry a missing title per frame.
 C2D_Font appFont = nullptr;
-bool cacheChanged = false;
 bool closing = false;
 bool onBottom = false;
 uint64_t startTime = 0;
@@ -66,8 +65,7 @@ constexpr const char *Ellipsis = "...";
 // label comes out 14.2 px where the system's tiles measure 14, and the tab
 // and "Close" bar 16.4 px where the system's bar measures 13-14. This is what
 // the first needed; the second is ui.hpp's type::Tab.
-// The bundled font is the console's own shared font (Noto Sans CN, cell
-// 21x24). Measured in Azahar against the system's own screens, 1.0 draws a
+// With the Simplified Chinese test font (cell 21x24), 1.0 draws a
 // tile label 11-12 px tall where the system's is 14, so 1.18 lands on it.
 constexpr float TextBoost = 1.18f;
 
@@ -164,17 +162,20 @@ void loadFontMetrics()
 void loadChineseFont()
 {
     const auto started = osGetTime();
-    const CnFont raw = cnfont_read_raw();
-    cacheChanged = raw.source == CNFONT_CREATED || raw.source == CNFONT_VOLATILE;
+    const FontCacheOptions options = {"3dsdl", 0, FONTCACHE_ZH_HANS};
+    FontCacheReport report{};
+    const FontCacheData raw = fontcache_read_raw_ex(&options, &report);
     if (raw.data) {
         appFont = C2D_FontLoadFromMem(raw.data, raw.size);
         std::free(raw.data);
     }
     if (appFont) C2D_FontSetFilter(appFont, GPU_LINEAR, GPU_LINEAR);
-    const char *source = raw.source == CNFONT_HIT ? "cache" :
-                         raw.source == CNFONT_CREATED ? "created" :
-                         raw.source == CNFONT_VOLATILE ? "volatile" : "none";
-    logging::info("font.load", {{"source", source},
+    // 3DFC reports the raw bytes; only the app knows whether GPU import worked.
+    logging::info("font.load", {{"source", fontcache_source_name(raw.source)},
+                                {"cache", fontcache_status_name(report.cache)},
+                                {"title", fontcache_status_name(report.title)},
+                                {"save", fontcache_status_name(report.save)},
+                                {"log", fontcache_status_name(report.log)},
                                 {"renderer", appFont ? "cn" : "system"},
                                 {"bytes", std::to_string(raw.size)},
                                 {"ms", std::to_string(osGetTime() - started)}});
@@ -1031,8 +1032,6 @@ bool Rect::contains(const touchPosition &touch) const
            touch.py < y + h;
 }
 
-const char *changedFontCache() { return cacheChanged ? CNFONT_CACHE : nullptr; }
-
 bool init()
 {
     if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 2)) {
@@ -1054,7 +1053,7 @@ bool init()
         return false;
     }
 
-    // cnfont mounts its own title, independent of the application's RomFS.
+    // 3DFC mounts its own title, independent of the application's RomFS.
     loadChineseFont();
     loadFontMetrics();
     prepareAscii();
