@@ -48,12 +48,7 @@ python3 scripts/zh/extract.py --gap=4 --dirs <上游目录> <已汉化目录> > 
 
 ## 版本号
 
-`zh/VERSION_SUFFIX` 在实验分支为 `cn-rc.4`，由 `apply.py` 加到 `VERSION` 之后。正式版使用 `cn`：
-**上游版本 + 语种后缀，不带序号**。上游升到 0.9.1 就是 `0.9.1-cn`，不需要手改。
-
-`scripts/version.sh` 认这个不带数字的 `cn` 标签，按预发布的最高序号 14 编码成 CIA 版本。
-一个上游版本只对应一个正式版；同一上游版本要再发预览，用 `-cn-rc.1` 这类带序号的标签，
-并把它标成 prerelease，免得到正式版的检查更新里冒出来。
+`apply.py` 将 `zh/VERSION_SUFFIX` 的 `cn` 加到 `VERSION` 之后。本次沿用仓库四段修订号 `0.10.1.5-cn`，使 CIA 安装版本高于 `0.10.1.4-cn` 和此前的预览版。上游升版后务必用汉化后的 `scripts/version.sh` 复核 CIA 数值递增。预览版标成 prerelease，避免正式版提示更新到预览版。
 
 ## 术语
 
@@ -71,7 +66,7 @@ python3 scripts/zh/extract.py --gap=4 --dirs <上游目录> <已汉化目录> > 
 
 CI 的 `zh.yml` 会自动做这一步。
 
-## NAND 简中字库直读（RC4）
+## NAND 简中字库直读
 
 CIA 和 3DSX 使用 [3DFL 2.0.0](https://github.com/frilxy/3ds-font-loader)。每次启动只读挂载 NAND 标题 `0004009B00014102`，不检查当前共享字体的语言或覆盖率。默认 128 KiB 临时缓冲，内存紧张时自动缩小。包内不含字体，不读取、迁移或清理旧 NSC1 / 3DFC 文件，也不生成独立字库日志。标题缺失、权限不足或导入失败时才回退系统字体，此时可能缺字。
 
