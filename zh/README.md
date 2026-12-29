@@ -48,12 +48,7 @@ python3 scripts/zh/extract.py --gap=4 --dirs <上游目录> <已汉化目录> > 
 
 ## 版本号
 
-`zh/VERSION_SUFFIX` 里是 `cnwithfont`（自带字库的版本带这个后缀），`apply.py` 把 `VERSION` 写成 `0.9.1-cnwithfont`：
-**上游版本 + 语种后缀，不带序号**。上游升到 0.9.1 就是 `0.9.1-cn`，不需要手改。
-
-`scripts/version.sh` 认这个不带数字的 `cn` 标签，按预发布的最高序号 14 编码成 CIA 版本。
-一个上游版本只对应一个正式版；同一上游版本要再发预览，用 `-cn-rc.1` 这类带序号的标签，
-并把它标成 prerelease，免得到正式版的检查更新里冒出来。
+`apply.py` 将 `zh/VERSION_SUFFIX` 的 `cn` 加到 `VERSION` 之后。本次沿用仓库四段修订号 `0.10.1.5-cn`，使 CIA 安装版本高于 `0.10.1.4-cn` 和此前的预览版。上游升版后务必用汉化后的 `scripts/version.sh` 复核 CIA 数值递增。预览版标成 prerelease，避免正式版提示更新到预览版。
 
 ## 术语
 
@@ -71,25 +66,18 @@ python3 scripts/zh/extract.py --gap=4 --dirs <上游目录> <已汉化目录> > 
 
 CI 的 `zh.yml` 会自动做这一步。
 
-## 内置字库
+## NAND 简中字库直读
 
-`romfs/hanfont.bcfnt` 是神游国行主机的系统共享字库（`cbf_zh-Hans-CN`），
-取自 [dnasdw/SharedFontTool](https://github.com/dnasdw/SharedFontTool) 的分发件。
+CIA 和 3DSX 使用 [3DFL 2.0.0](https://github.com/frilxy/3ds-font-loader)。每次启动只读挂载 NAND 标题 `0004009B00014102`，不检查当前共享字体的语言或覆盖率。默认 128 KiB 临时缓冲，内存紧张时自动缩小。包内不含字体，不读取、迁移或清理旧 NSC1 / 3DFC 文件，也不生成独立字库日志。标题缺失、权限不足或导入失败时才回退系统字体，此时可能缺字。
 
-`ui.cpp` 在 romfs 挂载后用它 `C2D_FontLoad`，度量与绘制都改走这份字库，所以
-主机字库没有的汉字也能显示。加载失败时回退系统字库，不会白屏。
+- `sdmc:/3ds/3dsDL/log.txt`：应用原有日志中的 `font.load` 记录 `source=nand` 或 `fallback`、渲染结果、加载状态、挂载结果、文件和内存错误、实际缓冲及字库大小。每次正常启动都应为 `source=nand`、`status=ok`、`renderer=cn`。
+- 仅 Citro2D 1.6.0 / 1.7.0 使用 `fontloader_c2d_load` 和 `fontloader_c2d_free`，其他版本走公开 API。更换工具链后请清理构建目录再编译。
+- `mode=single` 为单缓冲，`mode=copy` 为兼容路径。`linearBefore`、`linearAfter` 为加载前后线性池剩余字节，不是整个进程的峰值；`ms` 包括字库加载及渲染绑定。
 
 ## 发布说明
 
 `.github/zh-release-notes.md` 是每个版本共用的正文模板，**发版前必须改写**成这一版
 的改动，否则 Release 会挂着上一版的说明。
-
-## 只有一个包
-
-内置字库是主机自带的 **Noto Sans CN**（OFL 开源字体，从共享字库标题
-`0004009B/00014002` 取出，LZ11 解压后作为 `romfs/hanfont.bcfnt`），所以不再
-分“带字库 / 不带字库”两个版本：`zh/VERSION_SUFFIX` 恒为 `cn`，CI 只构建一次，
-发布一个 CIA。
 
 ## 上游更新后
 

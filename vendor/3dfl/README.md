@@ -1,0 +1,1 @@
+Vendored from [3DS Font Loader 2.0.0](https://github.com/frilxy/3ds-font-loader/tree/0106a2b96b4169c3000b3c123d895689f70e1a0d). `include/`, `source/`, `adapters/citro2d/`, `LICENSE` and `VERSION` are unmodified. Preserve the MIT license and the adapter's zlib notice. No fonts are distributed. Perform a clean build after changing the Citro2D toolchain.

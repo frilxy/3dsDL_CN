@@ -11,11 +11,16 @@
 #include "units.hpp"
 
 #include "stb_image.h"
+#include "fontloader_3ds.h"
+#ifdef FONTLOADER_C2D_ABI
+#include "fontloader_c2d.h"
+#endif
 
 #include <algorithm>
 #include <optional>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 
@@ -30,10 +35,8 @@ constexpr size_t MaxObjects = 8192;
 C3D_RenderTarget *topTarget = nullptr;
 C3D_RenderTarget *bottomTarget = nullptr;
 C2D_TextBuf textBuffer = nullptr;
-// The app's own font, so Chinese shows on a console whose shared font has
-// none. Loaded once, after romfs is mounted.
+// Loaded once. The release function must match the selected import path.
 C2D_Font appFont = nullptr;
-bool fontTried = false;
 bool closing = false;
 bool onBottom = false;
 uint64_t startTime = 0;
@@ -65,8 +68,7 @@ constexpr const char *Ellipsis = "...";
 // label comes out 14.2 px where the system's tiles measure 14, and the tab
 // and "Close" bar 16.4 px where the system's bar measures 13-14. This is what
 // the first needed; the second is ui.hpp's type::Tab.
-// The bundled font is the console's own shared font (Noto Sans CN, cell
-// 21x24). Measured in Azahar against the system's own screens, 1.0 draws a
+// With the Simplified Chinese test font (cell 21x24), 1.0 draws a
 // tile label 11-12 px tall where the system's is 14, so 1.18 lands on it.
 constexpr float TextBoost = 1.18f;
 
@@ -160,23 +162,47 @@ void loadFontMetrics()
     fontLineFeed = fontGetInfo(font)->lineFeed;
 }
 
-// ui::init runs before romfsInit, so the first attempt (from prepareAscii)
-// cannot open the file. beginFrame clears fontTried each frame until it loads.
-C2D_Font font()
+void loadChineseFont()
 {
-    if (appFont == nullptr && !fontTried) {
-        fontTried = true;
-        appFont = C2D_FontLoad("romfs:/hanfont.bcfnt");
-        if (appFont != nullptr) {
-            // Text is drawn smaller than the sheet's texels, so it has to be
-            // filtered or the strokes break up.
-            C2D_FontSetFilter(appFont, GPU_LINEAR, GPU_LINEAR);
-            loadFontMetrics();
-            prepareAscii();
-        }
+    const auto started = osGetTime();
+    const auto linearBefore = linearSpaceFree();
+    const FontLoaderOptions options = {FONTLOADER_ZH_HANS, FONTLOADER_DEFAULT_BUFFER};
+    FontLoaderReport report{};
+#ifdef FONTLOADER_C2D_ABI
+    constexpr const char *mode = "single";
+    appFont = fontloader_c2d_load(&options, &report);
+#else
+    constexpr const char *mode = "copy";
+    const FontLoaderData raw = fontloader_read_raw_ex(&options, &report);
+    if (raw.data) {
+        appFont = C2D_FontLoadFromMem(raw.data, raw.size);
+        std::free(raw.data);
+        if (!appFont) report.status = FONTLOADER_BIND_ERROR;
     }
-    return appFont;
+#endif
+    if (appFont) C2D_FontSetFilter(appFont, GPU_LINEAR, GPU_LINEAR);
+    const auto linearAfter = linearSpaceFree();
+    // NULL selects Citro2D's default font. Record that choice separately from
+    // the loader error, using only the application's existing session log.
+    char mount[11];
+    std::snprintf(mount, sizeof(mount), "0x%08lX", static_cast<unsigned long>(
+        static_cast<uint32_t>(report.mount_result)));
+    logging::info("font.load", {{"source", appFont ? "nand" : "fallback"},
+                                {"mode", mode},
+                                {"status", fontloader_status_name(report.status)},
+                                {"renderer", appFont ? "cn" : "system"},
+                                {"buffer", std::to_string(report.buffer_size)},
+                                {"bytes", std::to_string(report.font_size)},
+                                {"packed", std::to_string(report.compressed_size)},
+                                {"mount", mount},
+                                {"fileErr", std::to_string(report.file_error)},
+                                {"allocErr", std::to_string(report.allocation_result)},
+                                {"linearBefore", std::to_string(linearBefore)},
+                                {"linearAfter", std::to_string(linearAfter)},
+                                {"ms", std::to_string(osGetTime() - started)}});
 }
+
+C2D_Font font() { return appFont; }
 
 float advance(uint32_t codePoint)
 {
@@ -1048,7 +1074,8 @@ bool init()
         return false;
     }
 
-    // C2D_TextBufNew maps the system font, so its metrics are available now.
+    // 3DFL reads its NAND title independently of the application's RomFS.
+    loadChineseFont();
     loadFontMetrics();
     prepareAscii();
     ptmu = R_SUCCEEDED(ptmuInit());
@@ -1094,14 +1121,20 @@ void shutdown()
     }
     if (textBuffer != nullptr) {
         C2D_TextBufDelete(textBuffer);
-        if (appFont != nullptr) {
-            C2D_FontFree(appFont);
-            appFont = nullptr;
-        }
         textBuffer = nullptr;
     }
     C2D_Fini();
     C3D_Fini();
+    // The queued draw may still reference the font's linear allocation until
+    // the render queue shuts down. libctru's linear pool is still available.
+    if (appFont != nullptr) {
+#ifdef FONTLOADER_C2D_ABI
+        fontloader_c2d_free(appFont);
+#else
+        C2D_FontFree(appFont);
+#endif
+        appFont = nullptr;
+    }
     topTarget = nullptr;
     bottomTarget = nullptr;
 }
@@ -1305,7 +1338,6 @@ Input readInput()
 
 void beginFrame()
 {
-    fontTried = false; // let a load that came too early try again
     if (frameHook) {
         frameHook();
     }
@@ -2168,8 +2200,9 @@ std::string buttonGlyph(const std::string &key)
         return "";
     }
     const uint32_t codePoint = 0xE000 + static_cast<uint32_t>(at - Keys);
-    if (C2D_FontGlyphIndexFromCodePoint(nullptr, codePoint) ==
-        fontGetInfo(fontGetSystemFont())->alterCharIndex) {
+    const int glyph = C2D_FontGlyphIndexFromCodePoint(appFont, codePoint);
+    const FINF_s *info = appFont ? C2D_FontGetInfo(appFont) : fontGetInfo(fontGetSystemFont());
+    if (glyph < 0 || glyph == info->alterCharIndex) {
         return "";
     }
     return {static_cast<char>(0xE0 | (codePoint >> 12)),
