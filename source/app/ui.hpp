@@ -99,6 +99,7 @@ struct Rect {
 };
 
 bool init();
+const char *changedFontCache(); // path written during init, or nullptr
 void shutdown();
 
 // False once the system has asked 3dsDL to close. Use this instead of calling

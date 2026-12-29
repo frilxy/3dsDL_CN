@@ -11,11 +11,13 @@
 #include "units.hpp"
 
 #include "stb_image.h"
+#include "cnfont_3ds.h"
 
 #include <algorithm>
 #include <optional>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 
@@ -30,10 +32,9 @@ constexpr size_t MaxObjects = 8192;
 C3D_RenderTarget *topTarget = nullptr;
 C3D_RenderTarget *bottomTarget = nullptr;
 C2D_TextBuf textBuffer = nullptr;
-// The app's own font, so Chinese shows on a console whose shared font has
-// none. Loaded once, after romfs is mounted.
+// Citro2D owns the relocated copy. Never retry a missing title per frame.
 C2D_Font appFont = nullptr;
-bool fontTried = false;
+bool cacheChanged = false;
 bool closing = false;
 bool onBottom = false;
 uint64_t startTime = 0;
@@ -160,23 +161,26 @@ void loadFontMetrics()
     fontLineFeed = fontGetInfo(font)->lineFeed;
 }
 
-// ui::init runs before romfsInit, so the first attempt (from prepareAscii)
-// cannot open the file. beginFrame clears fontTried each frame until it loads.
-C2D_Font font()
+void loadChineseFont()
 {
-    if (appFont == nullptr && !fontTried) {
-        fontTried = true;
-        appFont = C2D_FontLoad("romfs:/hanfont.bcfnt");
-        if (appFont != nullptr) {
-            // Text is drawn smaller than the sheet's texels, so it has to be
-            // filtered or the strokes break up.
-            C2D_FontSetFilter(appFont, GPU_LINEAR, GPU_LINEAR);
-            loadFontMetrics();
-            prepareAscii();
-        }
+    const auto started = osGetTime();
+    const CnFont raw = cnfont_read_raw();
+    cacheChanged = raw.source == CNFONT_CREATED || raw.source == CNFONT_VOLATILE;
+    if (raw.data) {
+        appFont = C2D_FontLoadFromMem(raw.data, raw.size);
+        std::free(raw.data);
     }
-    return appFont;
+    if (appFont) C2D_FontSetFilter(appFont, GPU_LINEAR, GPU_LINEAR);
+    const char *source = raw.source == CNFONT_HIT ? "cache" :
+                         raw.source == CNFONT_CREATED ? "created" :
+                         raw.source == CNFONT_VOLATILE ? "volatile" : "none";
+    logging::info("font.load", {{"source", source},
+                                {"renderer", appFont ? "cn" : "system"},
+                                {"bytes", std::to_string(raw.size)},
+                                {"ms", std::to_string(osGetTime() - started)}});
 }
+
+C2D_Font font() { return appFont; }
 
 float advance(uint32_t codePoint)
 {
@@ -1027,6 +1031,8 @@ bool Rect::contains(const touchPosition &touch) const
            touch.py < y + h;
 }
 
+const char *changedFontCache() { return cacheChanged ? CNFONT_CACHE : nullptr; }
+
 bool init()
 {
     if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 2)) {
@@ -1048,7 +1054,8 @@ bool init()
         return false;
     }
 
-    // C2D_TextBufNew maps the system font, so its metrics are available now.
+    // cnfont mounts its own title, independent of the application's RomFS.
+    loadChineseFont();
     loadFontMetrics();
     prepareAscii();
     ptmu = R_SUCCEEDED(ptmuInit());
@@ -1305,7 +1312,6 @@ Input readInput()
 
 void beginFrame()
 {
-    fontTried = false; // let a load that came too early try again
     if (frameHook) {
         frameHook();
     }
@@ -2168,8 +2174,9 @@ std::string buttonGlyph(const std::string &key)
         return "";
     }
     const uint32_t codePoint = 0xE000 + static_cast<uint32_t>(at - Keys);
-    if (C2D_FontGlyphIndexFromCodePoint(nullptr, codePoint) ==
-        fontGetInfo(fontGetSystemFont())->alterCharIndex) {
+    const int glyph = C2D_FontGlyphIndexFromCodePoint(appFont, codePoint);
+    const FINF_s *info = appFont ? C2D_FontGetInfo(appFont) : fontGetInfo(fontGetSystemFont());
+    if (glyph < 0 || glyph == info->alterCharIndex) {
         return "";
     }
     return {static_cast<char>(0xE0 | (codePoint >> 12)),

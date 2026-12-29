@@ -29,13 +29,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # One package: the font ships inside it. Noto Sans CN is the console's
-      # own shared font and is OFL, so there is no reason for a second build
-      # that leans on whatever font the console happens to have.
+      # Experimental builds read the shared NSC1 cache rather than bundling a font.
       - name: Build
         run: |
           set -eu
-          printf 'cn\n' > zh/VERSION_SUFFIX
+          test ! -e romfs/hanfont.bcfnt
           python3 scripts/zh/apply.py
           ./scripts/make-editor.sh
           ./scripts/build.sh
@@ -43,6 +41,7 @@ jobs:
           cp dist/3dsDL.cia out/3dsDL.cia
           cp dist/3dsDL.3dsx out/3dsDL.3dsx
           cp dist/3dsDL.smdh out/3dsDL.smdh
+          cp dist/3dsDL.elf out/3dsDL.elf
         env:
           THREEDSDL_BUILD_JOBS: 4
 
